@@ -264,6 +264,101 @@ class RealBoardTests(unittest.TestCase):
                          [clean(x) for x in drawing(40)])
 
 
+class PolargraphFirmwareTests(unittest.TestCase):
+    """The Makelangelo's own Marlin (2.1.x-polargraph), and what its serial.log showed: lines lost without a
+    word, the pen-up at the end of a plot among them."""
+
+    def make(self, timeout=0.5, **fake_kw):
+        self.fake = FakeMarlin(**fake_kw)
+        self.logs = []
+        self.m = Marlin("FAKE", on_log=self.logs.append, opener=lambda port, baud: self.fake, boot_wait=0.5,
+                        timeout=timeout)
+        self.addCleanup(self.m.disconnect)
+        self.m.connect()
+        self.assertTrue(wait_for(lambda: self.m.connected), self.logs)
+        self.assertTrue(wait_for(lambda: "M876 P1" in self.fake.executed))
+
+    def plotted(self):
+        return [c for c in self.fake.executed if c not in ("M115", "M876 P1")]
+
+    def test_last_lines_lost_are_sent_again(self):
+        # serial.log: the last moves and the pen-up never reached the board, yet the plot was "finished"
+        self.make()
+        lines = drawing(5)
+        n0 = self.m._next_n
+        self.fake.swallow = {n0 + len(lines) - 3, n0 + len(lines) - 2, n0 + len(lines) - 1}
+        job = Job(lines, pen_up=UP, pen_down=DOWN)
+        self.m.start_job(job)
+        self.assertTrue(wait_for(lambda: job.state == "done", 10), (job.done, self.logs[-5:]))
+        self.assertEqual(self.plotted(), [clean(x) for x in lines])
+        self.assertEqual(self.fake.executed[-1], UP)  # the pen is up at the end
+        self.assertTrue(any("sending line" in x for x in self.logs), self.logs)
+
+    def test_single_line_lost_is_run_once(self):
+        # a lone manual line lost: nothing follows it to show it is missing
+        self.make()
+        n0 = self.m._next_n
+        self.fake.swallow = {n0}
+        self.m.send_lines(["G0 X1 Y2"])
+        self.assertTrue(wait_for(lambda: "G0 X1 Y2" in self.fake.executed, 5), self.logs)
+        time.sleep(1.2)  # long enough for another timeout: nothing more may run
+        self.assertEqual(self.plotted(), ["G0 X1 Y2"])
+
+    def test_lost_ok_runs_nothing_twice(self):
+        # the board ran the line and its "ok" was lost: sending it again must not run it twice
+        self.make()
+        lines = drawing(5)
+        n0 = self.m._next_n
+        self.fake.lose_ok = {n0 + 3, n0 + len(lines) - 1}
+        job = Job(lines, pen_up=UP, pen_down=DOWN)
+        self.m.start_job(job)
+        self.assertTrue(wait_for(lambda: job.state == "done", 10), (job.done, self.logs[-5:]))
+        time.sleep(1.2)
+        self.assertEqual(self.plotted(), [clean(x) for x in lines])
+
+    def test_timeout_counts_from_the_send_not_the_last_word(self):
+        # serial.log: N3 was sent 3.5 s after the board last spoke, and sent again 0.8 s later
+        self.make(timeout=1.0, servo_block=True)
+        self.fake.out.put("echo:chatter")  # the board's last word, then nothing
+        time.sleep(1.4)
+        self.m.send_lines(["M280 P0 S90 T500"])  # answered 0.5 s after it is sent
+        self.assertTrue(wait_for(lambda: "M280 P0 S90 T500" in self.fake.executed, 2))
+        time.sleep(0.8)
+        self.assertFalse(any("No answer" in x for x in self.logs), self.logs)
+
+    def test_no_resend_after_halt(self):
+        self.make()
+        n0 = self.m._next_n
+        self.fake.swallow = {n0}
+        self.m.send_lines(["G0 X1 Y2"])
+        self.m.emergency_stop()
+        time.sleep(1.2)
+        self.assertNotIn(f"N{n0} G0 X1 Y2*{checksum(f'N{n0} G0 X1 Y2')}",
+                         self.fake.received[self.fake.received.index("M112") + 1:])
+
+    def test_slow_pen_move_is_not_taken_for_a_lost_line(self):
+        # M280 T<ms> holds the board without a word for longer than the timeout
+        self.make(servo_block=True)
+        slow_up, slow_down = "M280 P0 S90 T800", "M280 P0 S25 T800"
+        lines = ["G28 X Y", slow_up, "G0 X1 Y1 F3000", slow_down, "G1 X1 Y9 F3000", slow_up]
+        job = Job(lines, pen_up=slow_up, pen_down=slow_down)
+        self.m.start_job(job)
+        self.assertTrue(wait_for(lambda: job.state == "done", 15), (job.done, self.logs[-5:]))
+        self.assertEqual(self.plotted(), [clean(x) for x in lines])
+        self.assertFalse(any("No answer" in x for x in self.logs), self.logs)
+
+    def test_burst_after_error_is_thrown_away_and_sent_again(self):
+        # gcode_line_error empties the receive buffer: the lines behind the bad one are gone
+        self.make(servo_block=True)
+        n0 = self.m._next_n
+        self.fake.corrupt = {n0 + 2, n0 + 9}
+        lines = drawing(10)
+        job = Job(lines, pen_up=UP, pen_down=DOWN)
+        self.m.start_job(job)
+        self.assertTrue(wait_for(lambda: job.state == "done", 20), (job.done, self.logs[-5:]))
+        self.assertEqual(self.plotted(), [clean(x) for x in lines])
+
+
 class OpenTests(unittest.TestCase):
     def test_port_that_cannot_open(self):
         logs = []

@@ -3,7 +3,8 @@
 Every line goes out numbered and checksummed (N12 G1 X3*57), so the firmware can ask for a line again
 ("Resend: 12") when one arrives damaged. Marlin answers each line it reads with "ok". A few lines are
 kept in flight at once, within the firmware's 128-byte receive buffer, so its planner never runs dry
-on short segments.
+on short segments, and so a line the board loses without a word is noticed at once: the next one has the
+wrong number, and the board asks for the lost one again.
 
 Callbacks (on_log, on_status, on_prompt) run on the reader thread: the GUI must hand them over to its own.
 """
@@ -16,7 +17,9 @@ import time
 BAUD = 250000
 RX_BUFFER = 127       # bytes Marlin can take without an "ok": its 128-byte receive buffer, less one
 MAX_IN_FLIGHT = 4     # lines sent and not yet answered; Marlin's BUFSIZE is 4
-TIMEOUT = 10.0        # seconds without a word from the firmware, with lines in flight, before sending them again
+RESEND_GAP = 0.05     # seconds of quiet after a resend request before sending again
+TIMEOUT = 4.0         # seconds without a word from the firmware, with lines in flight, before sending them again.
+                      # While it works on a long command it says "echo:busy: processing" every 2 s.
 BOOT_WAIT = 6.0       # opening the port resets the board: how long to wait for it to start
 READY_WAIT = 20.0     # then how long to wait for its first "ok": it reads nothing until its SD card is set up
 HISTORY = 1000        # numbered lines kept for resend requests
@@ -148,6 +151,7 @@ class Marlin:
         self._in_flight = collections.deque()  # [n or None, bytes] of lines sent and not yet answered
         self._skip_ok = 0         # "ok"s still to come that answer no line in flight: those after a resend request
         self._careful = False     # one line at a time, after a resend request, until the firmware answers
+        self._hold_until = 0.0    # after a resend request, send nothing before this time (RESEND_GAP)
         self._last_heard = time.monotonic()
         self._closing = False
         self._last_progress = 0.0
@@ -259,6 +263,7 @@ class Marlin:
             self._next_n = self._send_n = 1
             self._skip_ok = 0
             self._careful = False
+            self._hold_until = 0.0
             self._write(b"M110 N0\n")
         end = time.monotonic() + READY_WAIT
         while time.monotonic() < end and not self._closing:
@@ -324,7 +329,11 @@ class Marlin:
             if line:
                 self._last_heard = now
                 self._handle(line)
-            elif self._in_flight and now - self._last_heard > self.timeout:
+            elif self._hold_until and now >= self._hold_until:
+                with self._lock:
+                    self._hold_until = 0.0
+                    self._pump()
+            elif self.state == "ready" and self._in_flight and now - self._last_heard > self._patience():
                 self._on_timeout()
             self._maybe_progress()
 
@@ -413,18 +422,41 @@ class Marlin:
             self._skip_ok = 1
             self._careful = True
             self._send_n = n
+            self._hold_until = time.monotonic() + RESEND_GAP  # the reader thread sends it once the gap is over
+
+    def _patience(self):
+        """How long to wait for a word with lines in flight. On a polargraph, M280 with T<ms> moves the pen
+        slowly and reads nothing meanwhile: allow for the slowest such line in flight."""
+        extra = 0.0
+        with self._lock:
+            sent = [self._history.get(n) for n, _ in self._in_flight if n is not None]
+        for data in sent:
+            if data and data.find(b" M280 ") >= 0:
+                m = re.search(rb" T(\d+)", data)
+                if m:
+                    extra = max(extra, min(int(m.group(1)), 10000) / 1000)
+        return self.timeout + extra
 
     def _on_timeout(self):
-        """Nothing heard for a while with lines in flight: an "ok" was lost. The firmware is waiting for the
-        next line, so count the oldest as answered and go on. If it never got that line, the next one has the
-        wrong number and it asks for it again."""
+        """Nothing heard for a while with lines in flight: the firmware lost a line, or lost its "ok".
+        Send the oldest line again, under its own number. If the firmware never got it, it runs it now. If
+        it did, the number is a repeat: it refuses it, runs nothing twice, and asks for the line it wants.
+        (Counting the line as answered instead loses it for good when no later line follows: the pen-up
+        at the end of a plot, the plot reported finished.)"""
         with self._lock:
             self._last_heard = time.monotonic()
             self._skip_ok = 0
-            n, _ = self._in_flight.popleft()
-            self.on_log(f"No answer for {self.timeout:g} s: going on.")
-            if n is not None:
-                self._answered(n)
+            n, _ = self._in_flight[0]
+            if n is None or n not in self._history:
+                self._in_flight.popleft()  # a raw line (M108, M876): it cannot be asked for again
+                self.on_log(f"No answer for {self.timeout:g} s: going on.")
+                self._trace("!", "no answer: going on")
+            else:
+                self.on_log(f"No answer for {self.timeout:g} s: sending line {n} again.")
+                self._trace("!", f"no answer: sending N{n} again")
+                self._in_flight.clear()
+                self._careful = True
+                self._send_n = n
             self._pump()
 
     def _halted(self, line):
@@ -496,6 +528,8 @@ class Marlin:
         if self.state != "ready" or not self.ser:
             return
         with self._lock:
+            if self._hold_until:
+                return  # a resend request was just made: _read_loop sends once the gap is over
             while len(self._in_flight) < (1 if self._careful else self.max_in_flight):
                 if self._send_n < self._next_n:
                     n = self._send_n
@@ -516,6 +550,8 @@ class Marlin:
                 used = sum(b for _, b in self._in_flight)
                 if self._in_flight and used + len(data) > self.rx_buffer:
                     break  # numbered and kept: it goes out after the next ok
+                if not self._in_flight:
+                    self._last_heard = time.monotonic()  # the wait for its answer starts now, not at the last word
                 self._in_flight.append([n, len(data)])
                 self._send_n = n + 1
                 self._write(data)
