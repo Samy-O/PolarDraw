@@ -1,0 +1,6 @@
+pyserial>=3.5
+svgelements>=1.9
+# The window: Edge WebView2 on Windows and WebKit on macOS come with the system.
+# On Linux, Qt WebEngine, which a frozen build can carry (GTK's WebKit cannot be bundled).
+pywebview>=5.0; sys_platform != "linux"
+pywebview[qt]>=5.0; sys_platform == "linux"

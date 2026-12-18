@@ -1,0 +1,89 @@
+# Builds the app for Windows, macOS and Linux (build.yml), and attaches the builds to a draft GitHub Release.
+#
+# To release: set __version__ in plotter/__init__.py, merge, then push a tag with the same version:
+#     git tag v0.1.0 && git push origin v0.1.0
+# The draft release is created as soon as the Windows and Linux packages are built: check it on GitHub, then
+# publish it. GitHub's macOS runners can be queued for a long time, so the macOS package does not hold it up: it is
+# added to the release when its build finishes, also once the release is published.
+# Pull requests that touch the app or its build also build the three packages, without releasing, so a change
+# that breaks a build shows before it is merged. "Run workflow" in the Actions tab does the same by hand.
+# The packages appear as downloads on the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "app.py"
+      - "plotter/**"
+      - "ui/**"
+      - "assets/**"
+      - "polardraw.spec"
+      - "requirements*.txt"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: ubuntu-22.04      # the oldest supported Ubuntu, so the build runs on older Linux too
+            target: linux-x64
+    uses: ./.github/workflows/build.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
+
+  build-mac:
+    uses: ./.github/workflows/build.yml
+    with:
+      os: macos-latest            # Apple silicon; Intel Macs run from source
+      target: macos-arm64
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only the release jobs may change releases
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: "*-x64"      # windows-x64 and linux-x64
+          path: out
+          merge-multiple: true
+      - name: Create a draft release with the Windows and Linux builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          gh release create "$GITHUB_REF_NAME" out/* --draft --title "PolarDraw ${GITHUB_REF_NAME#v}" --generate-notes
+
+  release-mac:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-mac, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: macos-arm64
+          path: out
+      - name: Add the macOS build to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          gh release upload "$GITHUB_REF_NAME" out/* --clobber

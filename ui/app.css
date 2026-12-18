@@ -1,0 +1,170 @@
+/* PolarDraw. Same look as Attractor Plotter: one dark surface, pale ink, hairline controls. */
+:root{
+  --bg:#0e1114; --ink:#a8dcff; --muted:#6e8e9f; --line:#27343e;
+  --accent:#a8dcff; --accent-ink:#0e1114; --warn:#a8dcff; --warn-bg:#1a2630; --danger:#ff9b8a;
+  --sans:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace; --mono:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15.4px/1.45 var(--sans);display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}
+input,textarea,.log{user-select:text;-webkit-user-select:text}
+.app{flex:1;min-height:0;display:grid;grid-template-columns:var(--side) minmax(0,1fr) var(--side);--side:clamp(290px,24vw,374px)}
+
+/* ---------- side panels: drawing, paper and pen on the left, plotter and G-code on the right ---------- */
+.panel{overflow:auto;padding:0 17.6px 22px;scrollbar-width:thin;scrollbar-color:transparent transparent}
+.panel:hover{scrollbar-color:var(--line) transparent}
+.titleRow{display:flex;align-items:center;justify-content:space-between;gap:8.8px;padding:17.6px 0 4px}
+.title{margin:0;font-size:17.6px;font-weight:600;letter-spacing:.01em}
+.pill{display:flex;align-items:center;gap:7.7px;font-size:13.2px;color:var(--muted);white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;border:1px solid var(--muted);box-sizing:border-box}
+.pill[data-conn="connected"] .dot{background:var(--ink);border-color:var(--ink)}
+.pill[data-conn="connected"]{color:var(--ink)}
+.pill[data-conn="connecting"] .dot{border-color:var(--ink);animation:pulse 1.2s ease-in-out infinite}
+.pill[data-conn="error"] .dot{border-color:var(--danger);background:var(--danger)}
+.pill[data-conn="error"]{color:var(--danger)}
+@keyframes pulse{50%{opacity:.25}}
+.panel section{padding:22px 0 14px;border-bottom:1px solid var(--line)}
+.panel section.last{border-bottom:0}
+.panel section.first{padding-top:17.6px}
+.headRow{display:flex;align-items:center;justify-content:space-between;gap:8.8px;margin:0 0 8.8px}
+.headRow h2{margin:0}
+.panel h2{margin:0 0 8.8px;font-size:13.2px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.row{position:relative;margin:0 0 11px}
+.rowHead{display:flex;justify-content:space-between;align-items:baseline;gap:8.8px}
+.rowHead label{font-size:14.3px}
+.hint{color:var(--muted);font-size:13.2px;margin:0 0 11px}
+.hint:empty{display:none}
+
+/* open / drop zone */
+.drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;box-sizing:border-box;min-height:74px;margin:0 0 11px;padding:13.2px;
+  border:1px dashed var(--line);border-radius:6.6px;background:transparent;color:var(--ink);text-align:center}
+.drop:hover,.drop.over{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.drop b{font-weight:500;font-size:14.3px;word-break:break-all}
+.drop small{color:var(--muted);font-size:13.2px}
+.layers{margin:0 0 4px}
+.layer{display:flex;align-items:center;gap:8.8px;margin:0 0 8.8px;font-size:14.3px}
+.layer .sw{flex:none;width:11px;height:11px;border-radius:2.2px;border:1px solid var(--line)}
+.layer .n{margin-left:auto;font:500 13.2px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* sliders */
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:19.8px;margin:2.2px 0 0;padding:0;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:1px;background:var(--ink);border:0}
+input[type=range]::-moz-range-track{height:1px;background:var(--ink);border:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:13.2px;height:13.2px;margin-top:-6.05px;border-radius:50%;border:1px solid var(--ink);background:var(--bg);box-sizing:border-box}
+input[type=range]::-moz-range-thumb{width:13.2px;height:13.2px;border-radius:50%;border:1px solid var(--ink);background:var(--bg);box-sizing:border-box}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{outline:2.2px solid var(--ink);outline-offset:2.2px}
+
+/* fields */
+select,input[type=number],input[type=text],input[type=password],textarea{width:100%;box-sizing:border-box;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:6.6px;padding:7.7px 8.8px;font:inherit}
+input:disabled{opacity:.4}
+input:hover:not(:disabled),textarea:hover{border-color:var(--muted)}
+input[type=number]{font:500 14.3px var(--mono);font-variant-numeric:tabular-nums}
+input[type=number]::-webkit-inner-spin-button{opacity:.35}
+input.num{width:88px;padding:3.3px 6.6px;font:500 13.2px var(--mono);text-align:right}
+input.bad{border-color:var(--danger)}
+textarea{font:500 12.5px/1.55 var(--mono);resize:vertical;min-height:120px;white-space:pre;overflow:auto}
+.two{display:grid;grid-template-columns:1fr 1fr;align-items:end;gap:11px;margin:0 0 11px}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:11px;margin:0 0 11px}
+.field label{display:block;font-size:14.3px;margin-bottom:4.4px;color:var(--ink)}
+.field label small{color:var(--muted);font-size:12px}
+select option{background:var(--bg);color:var(--ink)}
+
+/* buttons */
+button{font:inherit;cursor:pointer;border-radius:6.6px;border:1px solid var(--line);background:transparent;color:var(--ink);padding:8.8px 13.2px}
+button:hover:not(:disabled){border-color:var(--muted)}
+button:disabled{opacity:.4;cursor:default}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button.primary:hover:not(:disabled){filter:brightness(1.07)}
+button.small{padding:5.5px 11px;font-size:13.2px}
+button[hidden]{display:none}
+:focus-visible{outline:2.2px solid var(--accent);outline-offset:2.2px}
+.btnrow{display:flex;gap:8.8px;flex-wrap:wrap;margin:0 0 11px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8.8px;margin:0 0 11px}
+.inline{display:flex;gap:8.8px;margin:0 0 11px}
+.inline input{flex:1;min-width:0}
+
+/* checkboxes: rings, filled when on */
+.check{display:flex;gap:8.8px;align-items:center;margin:0 0 11px;font-size:14.3px;cursor:pointer}
+input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:15.4px;height:15.4px;margin:0;border-radius:50%;border:1px solid var(--ink);background:var(--bg);box-sizing:border-box;cursor:pointer}
+input[type=checkbox]:checked{background:var(--ink);box-shadow:inset 0 0 0 3.3px var(--bg)}
+input[type=checkbox]:focus-visible{outline:2.2px solid var(--ink);outline-offset:2.2px}
+.check[hidden]{display:none}
+
+/* tooltips */
+.lw{display:flex;align-items:center;gap:6.6px;min-width:0}
+.info{width:17.6px;height:17.6px;padding:0;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--muted);font:600 11px/1 var(--sans);cursor:help;flex:none}
+.info:hover,.info:focus-visible{color:var(--accent);border-color:var(--accent)}
+.tip{display:none;position:absolute;left:0;right:0;top:26.4px;z-index:10;background:var(--ink);color:var(--bg);font-size:13.2px;line-height:1.35;padding:6.6px 8.8px;border-radius:6.6px;pointer-events:none}
+.info:hover+.tip,.info:focus-visible+.tip{display:block}
+
+/* collapsible boxes, as the attractor tool's Equations */
+.box{margin:0 0 11px;border:1px solid var(--line);border-radius:6.6px}
+.box summary{display:flex;align-items:center;gap:8.8px;padding:5.5px 8.8px;font-size:13.2px;color:var(--muted);cursor:pointer;list-style:none;border-radius:6.6px}
+.box summary::-webkit-details-marker{display:none}
+.box summary::before{content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);flex:none;transition:transform .15s}
+.box[open] summary::before{transform:rotate(45deg)}
+.box summary:hover{color:var(--ink)}
+.boxBody{padding:4.4px 8.8px 8.8px}
+.boxBody textarea{min-height:150px}
+.log{margin:0;max-height:180px;overflow:auto;font:500 12.5px/1.55 var(--mono);color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.log b{font-weight:500;color:var(--ink)}
+
+/* see-through dropdown (from Attractor Plotter) */
+.dd{position:relative}
+.ddNative{display:none}
+.ddBtn{display:flex;justify-content:space-between;align-items:center;width:100%;box-sizing:border-box;text-align:left;padding:7.7px 8.8px;color:var(--ink)}
+.ddBtn::after{content:"";width:6px;height:6px;margin:-3px 2px 0 8px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);flex:none}
+.ddBtn[aria-expanded="true"]::after{margin-top:3px;transform:rotate(225deg)}
+.ddList{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:40;margin:0;padding:4px;list-style:none;max-height:260px;overflow:auto;box-sizing:border-box;
+  background:color-mix(in srgb,var(--bg) 30%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:6.6px}
+.ddList.up{top:auto;bottom:calc(100% + 4px)}
+.ddList[hidden]{display:none}
+.ddList li{padding:6.6px 8.8px;border-radius:4px;cursor:pointer;color:var(--ink)}
+.ddList li.hi{background:color-mix(in srgb,var(--ink) 16%,transparent)}
+.ddList li[aria-selected="true"]{font-weight:600}
+
+/* ---------- stage ---------- */
+.stage{display:flex;flex-direction:column;min-width:0;min-height:0;padding:17.6px;gap:13.2px}
+.bench{position:relative;flex:1;min-height:0;overflow:hidden}
+.bench canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.bench.over::after{content:"";position:absolute;inset:6px;border:1px dashed var(--ink);border-radius:6.6px;pointer-events:none}
+.notice{background:var(--warn-bg);color:var(--warn);border-radius:6.6px;padding:8.8px 11px;font-size:14.3px;align-self:center;max-width:720px}
+.notice.danger{color:var(--danger)}
+.notice[hidden]{display:none}
+.stats{display:flex;flex-wrap:wrap;justify-content:center;text-align:center;gap:8.8px 26.4px;align-items:baseline;min-height:42px}
+.stat{display:flex;flex-direction:column}
+.stat b{font:500 16.5px var(--mono);font-variant-numeric:tabular-nums}
+.stat small{color:var(--muted);font-size:13.2px}
+.actions{display:flex;gap:8.8px;flex-wrap:wrap;align-items:center;justify-content:center}
+.actions .check{margin:0 0 0 8.8px;color:var(--muted);font-size:13.2px}
+.status{color:var(--muted);font-size:14.3px;min-height:1.4em;flex-basis:100%;text-align:center}
+
+/* job: progress of an upload or a plot */
+.job{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6.6px 17.6px;width:min(620px,100%);align-self:center;
+  border:1px solid var(--line);border-radius:6.6px;padding:11px 13.2px}
+.job[hidden]{display:none}
+.jobText{font-size:14.3px;display:flex;gap:11px;align-items:baseline;min-width:0}
+.jobText b{font:500 16.5px var(--mono);font-variant-numeric:tabular-nums}
+.jobText span{color:var(--muted);font-size:13.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track{grid-column:1/-1;height:1px;background:var(--line);position:relative}
+.track i{position:absolute;left:0;top:-1px;height:3px;border-radius:2px;background:var(--ink);transition:width .4s}
+.jobBtns{display:flex;gap:6.6px}
+
+/* confirm dialog: frosted, over everything */
+.modal{border:1px solid var(--line);border-radius:8.8px;padding:22px;max-width:440px;color:var(--ink);
+  background:color-mix(in srgb,var(--bg) 78%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:0 16px 48px rgb(0 0 0 / .45)}
+.modal::backdrop{background:color-mix(in srgb,var(--bg) 55%,transparent);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.modal[open]{animation:fadeIn .15s ease-out}
+@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}}
+.modal h3{margin:0 0 8.8px;font-size:16.5px;font-weight:600}
+.modal p{margin:0 0 8.8px;color:var(--muted);font-size:14.3px;white-space:pre-line}
+.modal .btnrow{justify-content:flex-end;margin:17.6px 0 0}
+
+/* PolarDraw: jog pad, emergency stop, pen-change prompt */
+.jogPad{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6.6px;margin:0 0 11px;align-items:center}
+.jogPad select{width:100%}
+button.danger{color:var(--danger);border-color:var(--danger)}
+button.danger:hover:not(:disabled){background:var(--danger);color:var(--accent-ink)}
+.field .small{width:100%}

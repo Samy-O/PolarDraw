@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolarDraw</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main class="app">
+  <aside class="panel" aria-label="Drawing, paper and pen">
+    <div class="titleRow">
+      <h1 class="title">PolarDraw</h1>
+    </div>
+
+    <section>
+      <h2>Drawing</h2>
+      <button type="button" class="drop" id="open" title="Open (Ctrl+O)">
+        <b id="fileName">Open an SVG</b>
+        <small id="fileInfo">or drop it anywhere · G-code works too</small>
+      </button>
+      <input type="file" id="fileInput" accept=".svg,.gcode,.gco,.nc,.ngc" hidden>
+      <div class="layers" id="layers"></div>
+      <label class="check" id="fillRow" hidden><input type="checkbox" id="includeFill"><span id="fillText">Include fill-only shapes</span></label>
+      <label class="check" id="penChangeRow"><input type="checkbox" data-key="pen_change">Pause for a pen change between layers</label>
+      <p class="hint" id="drawingHint"></p>
+    </section>
+
+    <section id="placeSec">
+      <h2>Placement</h2>
+      <div class="row">
+        <div class="rowHead"><label for="scale">Scale</label><input class="num" type="number" id="scaleNum" min="1" step="0.1" data-key="scale" aria-label="Scale in percent"></div>
+        <input type="range" id="scale" min="5" max="500" step="0.1" aria-label="Scale">
+      </div>
+      <div class="two">
+        <div class="field"><label for="fm">Fit margin <small>mm</small></label><input type="number" id="fm" data-key="fit_margin" min="0" step="1"></div>
+        <div class="field"><label>&nbsp;</label><button type="button" class="small" id="fit">Fit to board</button></div>
+      </div>
+      <label class="check"><input type="checkbox" data-key="rotate">Rotate 90°</label>
+      <label class="check"><input type="checkbox" data-key="center" id="center">Centre on board</label>
+      <div class="two">
+        <div class="field"><label for="ox">Corner X <small>mm</small></label><input type="number" id="ox" data-key="origin_x" step="1"></div>
+        <div class="field"><label for="oy">Corner Y <small>mm</small></label><input type="number" id="oy" data-key="origin_y" step="1"></div>
+      </div>
+      <p class="hint">Corner: the page's bottom-left corner, in mm from the bottom-left of the drawing area. You can also drag the drawing on the preview.</p>
+      <label class="check"><input type="checkbox" id="showPage">Show page outline</label>
+      <label class="check"><input type="checkbox" id="pageLines">Show centre lines</label>
+    </section>
+
+    <section>
+      <h2>Paper</h2>
+      <div class="field row"><label for="paper">Outline on the preview</label>
+        <select id="paper">
+          <option value="">None</option>
+          <option value="a0p">A0 portrait</option>
+          <option value="a0l">A0 landscape</option>
+          <option value="a1p">A1 portrait</option>
+          <option value="a1l">A1 landscape</option>
+          <option value="a2p">A2 portrait</option>
+          <option value="a2l">A2 landscape</option>
+          <option value="a3p">A3 portrait</option>
+          <option value="a3l">A3 landscape</option>
+          <option value="a4p">A4 portrait</option>
+          <option value="a4l">A4 landscape</option>
+        </select></div>
+      <div class="btnrow"><button type="button" class="small" id="centerPaper">Centre on board</button></div>
+      <label class="check"><input type="checkbox" id="paperLines">Show centre lines</label>
+      <p class="hint">Drag the sheet on the preview to where the paper is on the board, then drag the drawing over it. Corners, edges and centres snap together: hold Shift to move freely.</p>
+    </section>
+
+    <section class="last">
+      <h2>Pen</h2>
+      <div class="two">
+        <div class="field"><label for="pua">Up angle <small>°</small></label><input type="number" id="pua" data-key="pen_up_angle" min="0" step="1"></div>
+        <div class="field"><label for="pda">Down angle <small>°</small></label><input type="number" id="pda" data-key="pen_down_angle" min="0" step="1"></div>
+      </div>
+      <div class="two">
+        <div class="field"><label for="put">Up time <small>ms</small></label><input type="number" id="put" data-key="pen_up_ms" min="0" step="10"></div>
+        <div class="field"><label for="pdt">Down time <small>ms</small></label><input type="number" id="pdt" data-key="pen_down_ms" min="0" step="10"></div>
+      </div>
+      <p class="hint">Servo angles for the pen lift, and how long the firmware waits for the servo to get there. Try them with Pen up and Pen down in Manual control.</p>
+      <div class="three">
+        <div class="field"><label for="ds">Draw <small>mm/s</small></label><input type="number" id="ds" data-key="draw_speed" min="1" step="1"></div>
+        <div class="field"><label for="ts">Travel <small>mm/s</small></label><input type="number" id="ts" data-key="travel_speed" min="1" step="1"></div>
+        <div class="field"><label for="ac">Accel. <small>mm/s²</small></label><input type="number" id="ac" data-key="accel" min="1" step="10"></div>
+      </div>
+      <details class="box"><summary>More</summary><div class="boxBody">
+        <div class="field row"><label for="ms">Min. segment <small>mm</small></label><input type="number" id="ms" data-key="min_seg" min="0" step="0.05"></div>
+        <label class="check" style="margin:0"><input type="checkbox" data-key="optimize">Reorder strokes to cut pen-up travel</label>
+      </div></details>
+    </section>
+  </aside>
+
+  <section class="stage" aria-label="Preview">
+    <div class="bench" id="bench"><canvas id="cv" role="img" aria-label="Preview of the drawing on the board"></canvas></div>
+    <div class="notice" id="notice" role="status" hidden></div>
+    <div class="job" id="job" hidden>
+      <div class="jobText"><b id="jobPct"></b><span id="jobText"></span></div>
+      <div class="jobBtns">
+        <button type="button" class="small primary" id="cont" hidden>Continue</button>
+        <button type="button" class="small" id="pause">Pause</button>
+        <button type="button" class="small" id="resume" hidden>Resume</button>
+        <button type="button" class="small" id="stop">Stop</button>
+      </div>
+      <div class="track"><i id="jobBar" style="width:0"></i></div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="actions">
+      <button type="button" class="primary" id="send">Plot</button>
+      <button type="button" id="save">Save G-code</button>
+      <label class="check"><input type="checkbox" id="showTravel">Show travel</label>
+      <span class="status" id="status" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+
+  <aside class="panel right" aria-label="Plotter and G-code">
+    <section class="first">
+      <div class="headRow">
+        <h2>Plotter</h2>
+        <div class="pill" id="pill" data-conn="off" role="status"><i class="dot"></i><span id="pillText">Offline</span></div>
+      </div>
+      <div class="field row"><label for="port">Serial port</label>
+        <select id="port" data-conn="port"><option value="">No port found</option></select></div>
+      <div class="two">
+        <div class="field"><label for="baud">Baud rate</label><input type="text" id="baud" data-conn="baud" inputmode="numeric" spellcheck="false"></div>
+        <div class="field"><label>&nbsp;</label><button type="button" class="small" id="refresh">Refresh ports</button></div>
+      </div>
+      <div class="btnrow"><button type="button" id="connect">Connect</button></div>
+      <p class="hint">Plug the plotter in over USB and turn it on. The Makelangelo firmware talks at 250000 baud. Connecting restarts the plotter's board, as with the Makelangelo software.</p>
+      <details class="box" id="logBox"><summary>Log</summary><div class="boxBody"><pre class="log" id="log"></pre></div></details>
+    </section>
+
+    <section>
+      <h2>Manual control</h2>
+      <div class="grid2">
+        <button type="button" class="small" data-jog="home">Home</button>
+        <button type="button" class="small" data-jog="center">Go to centre</button>
+        <button type="button" class="small" data-jog="up">Pen up</button>
+        <button type="button" class="small" data-jog="down">Pen down</button>
+        <button type="button" class="small" data-jog="outline" title="Moves the raised pen around the page's corners, to line up the paper">Trace page</button>
+        <button type="button" class="small" data-jog="motors_off" title="Turns the motors off: the gondola is then free to drop">Motors off</button>
+      </div>
+      <div class="jogPad" role="group" aria-label="Move the pen">
+        <span></span><button type="button" class="small" data-jog="upward" aria-label="Up">↑</button><span></span>
+        <button type="button" class="small" data-jog="left" aria-label="Left">←</button>
+        <select id="step" aria-label="Step"><option value="1">1 mm</option><option value="10" selected>10 mm</option><option value="100">100 mm</option></select>
+        <button type="button" class="small" data-jog="right" aria-label="Right">→</button>
+        <span></span><button type="button" class="small" data-jog="downward" aria-label="Down">↓</button><span></span>
+      </div>
+      <div class="inline"><input type="text" id="manual" placeholder="G-code, e.g. G0 X0 Y0" spellcheck="false" aria-label="G-code line"><button type="button" class="small" id="manualSend">Send</button></div>
+      <div class="btnrow"><button type="button" class="small danger" id="estop" title="M112: stops everything at once. Reset the plotter afterwards.">Emergency stop</button></div>
+    </section>
+
+    <section>
+      <h2>Board</h2>
+      <div class="two">
+        <div class="field"><label for="bw">Width <small>mm</small></label><input type="number" id="bw" data-key="board_w" min="10" step="1"></div>
+        <div class="field"><label for="bh">Height <small>mm</small></label><input type="number" id="bh" data-key="board_h" min="10" step="1"></div>
+      </div>
+      <div class="field row"><label for="tc">Top clearance <small>mm</small></label><input type="number" id="tc" data-key="top_clearance" min="0" step="10"></div>
+      <p class="hint">The drawing area, centred on the machine's origin. Makelangelo Huge: 1336 × 2000. Makelangelo 5: 650 × 1000. Plots and manual moves that leave it are refused.</p>
+      <p class="hint">Top clearance: the band under the motors, hatched on the preview. The belts are nearly flat there and the pen cannot hold a line, so Centre and Fit keep out of it, and a drawing that goes in gets a warning.</p>
+    </section>
+
+    <section class="last">
+      <h2>G-code</h2>
+      <details class="box"><summary>Header</summary><div class="boxBody"><textarea data-key="header" spellcheck="false" aria-label="Header G-code"></textarea></div></details>
+      <details class="box"><summary>Footer</summary><div class="boxBody"><textarea data-key="footer" spellcheck="false" aria-label="Footer G-code"></textarea></div></details>
+      <details class="box"><summary>Pen up and down</summary><div class="boxBody">
+        <div class="field row"><label for="pug">Pen up</label><input type="text" id="pug" data-key="pen_up_gcode" spellcheck="false"></div>
+        <div class="field row"><label for="pdg">Pen down</label><input type="text" id="pdg" data-key="pen_down_gcode" spellcheck="false"></div>
+      </div></details>
+      <p class="hint">Placeholders: {pen_up_angle} {pen_down_angle} {pen_up_ms} {pen_down_ms} {travel_feed} {draw_feed} {accel} {board_w} {board_h} {left} {right} {top} {bottom}. Feeds are in mm/min; positions in machine coordinates, origin in the middle.</p>
+      <div class="btnrow"><button type="button" class="small" id="resetTpl">Reset to defaults</button></div>
+    </section>
+  </aside>
+</main>
+
+<dialog class="modal" id="modal">
+  <h3 id="mTitle"></h3>
+  <p id="mBody"></p>
+  <div class="btnrow"><button type="button" id="mCancel">Cancel</button><button type="button" class="primary" id="mOk">OK</button></div>
+</dialog>
+
+<dialog class="modal" id="pmodal">
+  <h3>The plotter asks</h3>
+  <p id="pBody"></p>
+  <div class="btnrow" id="pBtns"></div>
+</dialog>
+</body>
+</html>
