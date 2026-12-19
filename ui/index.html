@@ -35,6 +35,10 @@
         <input type="range" id="scale" min="5" max="500" step="0.1" aria-label="Scale">
       </div>
       <div class="two">
+        <div class="field"><label for="stretch" title="The drawing's height, in percent of what the scale alone gives. Drag a corner of the drawing to resize it; hold Shift to keep its proportions.">Height <small>%</small></label><input type="number" id="stretch" data-key="stretch" min="1" step="0.1"></div>
+        <div class="field"><label>&nbsp;</label><button type="button" class="small" id="unstretch">Keep proportions</button></div>
+      </div>
+      <div class="two">
         <div class="field"><label for="fm">Fit margin <small>mm</small></label><input type="number" id="fm" data-key="fit_margin" min="0" step="1"></div>
         <div class="field"><label>&nbsp;</label><button type="button" class="small" id="fit">Fit to board</button></div>
       </div>
@@ -44,7 +48,7 @@
         <div class="field"><label for="ox">Corner X <small>mm</small></label><input type="number" id="ox" data-key="origin_x" step="1"></div>
         <div class="field"><label for="oy">Corner Y <small>mm</small></label><input type="number" id="oy" data-key="origin_y" step="1"></div>
       </div>
-      <p class="hint">Corner: the page's bottom-left corner, in mm from the bottom-left of the drawing area. You can also drag the drawing on the preview.</p>
+      <p class="hint">Corner: the page's bottom-left corner, in mm from the bottom-left of the drawing area. You can also drag the drawing on the preview, and drag its corners to resize it: Shift keeps its proportions.</p>
       <label class="check"><input type="checkbox" id="showPage">Show page outline</label>
       <label class="check"><input type="checkbox" id="pageLines">Show centre lines</label>
     </section>

@@ -117,6 +117,7 @@ class Session:
         self.file_name = name
         fitted = False
         if self.drawing:
+            self.s.stretch = 100.0  # a new drawing starts in its own proportions
             names = [L.name.lower() for L in self.drawing.layers]
             self.layers_on = {L.key: n not in ("paper", "background") for L, n in zip(self.drawing.layers, names)}
             if self.drawing.layers and not any(self.layers_on.values()):
@@ -127,7 +128,7 @@ class Session:
             w, h = (ph, pw) if self.s.rotate else (pw, ph)
             k = self.s.scale / 100
             _, _, area_w, area_h = usable(self.s)
-            if w * k > area_w or h * k > area_h:
+            if w * k > area_w or h * k * self.s.stretch / 100 > area_h:
                 self.s.scale = fit_scale(pw, ph, self.s)
                 self.s.center = True
                 fitted = True

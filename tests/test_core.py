@@ -82,6 +82,20 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(page[2:], (50, 100))
         self.assertEqual(st, [(50, 100), (50, 0)])  # the page's top edge becomes its right edge
 
+    def test_stretch_scales_the_height_only(self):
+        s = small(center=False, stretch=50)
+        (st,), page = place([[(0, 0), (100, 50)]], 100, 50, s)
+        self.assertEqual(page, (0, 0, 100, 25))
+        self.assertEqual(st, [(0, 25), (100, 0)])
+        s.rotate = True  # along the board's height still, whichever way the page is turned
+        (st,), page = place([[(0, 0), (100, 0)]], 100, 50, s)
+        self.assertEqual(page[2:], (50, 50))
+        self.assertEqual(st, [(50, 50), (50, 0)])
+
+    def test_fit_counts_the_stretch(self):
+        s = small(fit_margin=0, stretch=200)
+        self.assertEqual(fit_scale(100, 100, s), 100)  # 100 wide, 200 high on a 200 x 200 board
+
     def test_machine_coordinates_are_centred(self):
         s = Settings()  # Makelangelo Huge
         self.assertEqual(to_machine(0, 0, s), (-668, -1000))

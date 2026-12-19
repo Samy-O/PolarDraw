@@ -37,6 +37,7 @@ class Settings:
     board_w: float = 1336.0      # drawing area: the Makelangelo Huge's limits, centred on the machine's origin
     board_h: float = 2000.0
     scale: float = 100.0         # percent
+    stretch: float = 100.0       # height on the board, in percent of what the scale alone gives: 100 keeps proportions
     rotate: bool = False         # turn the page 90 degrees clockwise
     center: bool = True          # centre the page on the board
     origin_x: float = 0.0        # else: board position of the page's bottom-left corner
@@ -99,7 +100,7 @@ def to_board(x, y, s):
 def placed_page_size(page_w, page_h, s):
     w, h = (page_h, page_w) if s.rotate else (page_w, page_h)
     k = s.scale / 100.0
-    return w * k, h * k
+    return w * k, h * k * s.stretch / 100.0
 
 
 BOUNDS_TOL = 0.01  # mm past the edge that still counts as on it: positions are rounded to this
@@ -113,7 +114,7 @@ def usable(s):
 
 def fit_scale(page_w, page_h, s):
     """Largest scale, in percent, that fits the page on the board inside the fit margin."""
-    w, h = placed_page_size(page_w, page_h, Settings(rotate=s.rotate, scale=100.0))
+    w, h = placed_page_size(page_w, page_h, Settings(rotate=s.rotate, scale=100.0, stretch=s.stretch))
     if w <= 0 or h <= 0:
         return 100.0
     _, _, area_w, area_h = usable(s)
@@ -124,6 +125,7 @@ def fit_scale(page_w, page_h, s):
 def place(strokes, page_w, page_h, s):
     """Page coordinates (mm, y down) -> board coordinates (mm, y up, origin bottom-left)."""
     k = s.scale / 100.0
+    ky = k * s.stretch / 100.0   # along the board's Y
     w, h = placed_page_size(page_w, page_h, s)
     if s.center:
         ax, ay, aw, ah = usable(s)
@@ -133,9 +135,9 @@ def place(strokes, page_w, page_h, s):
     out = []
     for st in strokes:
         if s.rotate:  # clockwise as seen on the page: (x, y) -> (page_h - y, x)
-            pts = [((page_h - y) * k + ox, h - x * k + oy) for x, y in st]
+            pts = [((page_h - y) * k + ox, h - x * ky + oy) for x, y in st]
         else:
-            pts = [(x * k + ox, h - y * k + oy) for x, y in st]
+            pts = [(x * k + ox, h - y * ky + oy) for x, y in st]
         out.append(pts)
     return out, (ox, oy, w, h)
 

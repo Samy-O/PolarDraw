@@ -227,8 +227,22 @@ function paperRect() {
 let drag = null, view = null;
 const toBed = e => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left - view.ox) / view.k, (view.oy - (e.clientY - b.top)) / view.k]; };
 const inside = (p, x, y, w, h) => p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
+// The corner of the drawing's page under the pointer, as [fx, fy]: 0 for the left or bottom side, 1 for the right or
+// top. Dragging it resizes the drawing, the opposite corner staying put.
+const HANDLE_PX = 8;
+function cornerAt(p) {
+  const r = state.result;
+  if (!r || !r.page || state.kind === 'gcode') return null;
+  const [x, y, w, h] = r.page, tol = HANDLE_PX / view.k;
+  for (const fx of [0, 1]) for (const fy of [0, 1]) {
+    if (Math.abs(p[0] - (x + fx * w)) <= tol && Math.abs(p[1] - (y + fy * h)) <= tol) return [fx, fy];
+  }
+  return null;
+}
+const cornerCursor = c => c[0] === c[1] ? 'nesw-resize' : 'nwse-resize'; // y up: bottom-left and top-right share one
 function grabbable(p) {
   const r = state.result;
+  if (cornerAt(p)) return 'corner';
   if (r && r.page && state.kind !== 'gcode' && inside(p, ...r.page)) return 'drawing';
   const pr = paperRect();
   if (pr && inside(p, pr.x, pr.y, pr.w, pr.h)) return 'paper';
@@ -247,19 +261,56 @@ function snapAxis(start, size, targets, tol) {
   return best;
 }
 const SNAP_PX = 8, DRAG_PX = 3; // reach of a snap, and how far the pointer moves before a press is a drag
+function snapTargets() {
+  const bed = bedSize(), r = state.result;
+  const other = drag.what === 'paper' ? (r && r.page ? { x: r.page[0], y: r.page[1], w: r.page[2], h: r.page[3] } : null)
+    : paperRect();
+  const tx = [[0, bed[0]]], ty = [[0, bed[1]]];
+  const band = topBand(); if (band && drag.what !== 'paper') ty.push([0, bed[1] - band]); // the band's lower edge
+  if (other) { tx.unshift([other.x, other.w]); ty.unshift([other.y, other.h]); }
+  return [tx, ty];
+}
+// Resizing from a corner: the opposite corner stays put. Free in both directions, or with keep (Shift) in the page's
+// proportions. The dragged corner snaps as a move does; with keep, along the side that leads.
+function resizeTo(p, keep) {
+  const [x, y, w, h] = drag.base, [fx, fy] = drag.corner;
+  const ax = fx ? x : x + w, ay = fy ? y : y + h; // the corner that stays
+  const sideX = fx ? 1 : -1, sideY = fy ? 1 : -1;
+  const MIN = 1; // mm
+  let cx = p[0] + drag.grip[0], cy = p[1] + drag.grip[1];
+  const [tx, ty] = snapTargets(), tol = SNAP_PX / view.k;
+  let gx = null, gy = null;
+  const snap = (v, targets) => { const s = snapAxis(v, 0, targets, tol); return s ? [s.pos, s.at] : [half(v), null]; };
+  let nw, nh;
+  if (keep) {
+    const byX = Math.max(MIN, (cx - ax) * sideX) / w >= Math.max(MIN, (cy - ay) * sideY) / h;
+    if (byX) { [cx, gx] = snap(cx, tx); nw = Math.max(MIN, (cx - ax) * sideX); nh = nw * h / w; }
+    else { [cy, gy] = snap(cy, ty); nh = Math.max(MIN, (cy - ay) * sideY); nw = nh * w / h; }
+  } else {
+    [cx, gx] = snap(cx, tx); [cy, gy] = snap(cy, ty);
+    nw = Math.max(MIN, (cx - ax) * sideX); nh = Math.max(MIN, (cy - ay) * sideY);
+  }
+  drag.rect = [fx ? ax : ax - nw, fy ? ay : ay - nh, nw, nh];
+  drag.guides = [gx, gy];
+}
 function dragTo(p, free) {
-  const [x, y, w, h] = drag.base, bed = bedSize(), r = state.result;
+  const [x, y, w, h] = drag.base;
   const mx = p[0] - drag.start[0], my = p[1] - drag.start[1];
   if (!drag.moved && Math.hypot(mx, my) * view.k < DRAG_PX) return;
   drag.moved = true;
-  const other = drag.what === 'drawing' ? paperRect() : r && r.page ? { x: r.page[0], y: r.page[1], w: r.page[2], h: r.page[3] } : null;
-  const tx = [[0, bed[0]]], ty = [[0, bed[1]]];
-  const band = topBand(); if (band && drag.what === 'drawing') ty.push([0, bed[1] - band]); // the band's lower edge
-  if (other) { tx.unshift([other.x, other.w]); ty.unshift([other.y, other.h]); }
-  const tol = free ? -1 : SNAP_PX / view.k;
+  if (drag.what === 'corner') { resizeTo(p, free); return; }
+  const [tx, ty] = snapTargets(), tol = free ? -1 : SNAP_PX / view.k;
   const sx = snapAxis(x + mx, w, tx, tol), sy = snapAxis(y + my, h, ty, tol);
   drag.dx = (sx ? sx.pos : half(x + mx)) - x; drag.dy = (sy ? sy.pos : half(y + my)) - y;
+  drag.rect = [x + drag.dx, y + drag.dy, w, h];
   drag.guides = [sx ? sx.at : null, sy ? sy.at : null];
+}
+// Where the drawing is while it is moved or resized: board x -> x * sx + tx, y -> y * sy + ty
+function drawingMap() {
+  if (!drag || !drag.rect || (drag.what !== 'drawing' && drag.what !== 'corner')) return { sx: 1, tx: 0, sy: 1, ty: 0 };
+  const [x, y, w, h] = drag.base, [nx, ny, nw, nh] = drag.rect;
+  const sx = nw / w, sy = nh / h;
+  return { sx, tx: nx - x * sx, sy, ty: ny - y * sy };
 }
 
 function drawPreview() {
@@ -280,9 +331,9 @@ function drawPreview() {
   }
   const { k, ox, oy } = view;
   const X = x => ox + x * k, Y = y => oy - y * k;
-  // the drawing, shifted while it is dragged
-  const [ddx, ddy] = drag && drag.what === 'drawing' ? [drag.dx, drag.dy] : [0, 0];
-  const XD = x => X(x + ddx), YD = y => Y(y + ddy);
+  // the drawing, moved or resized while it is dragged
+  const dm = drawingMap();
+  const XD = x => X(x * dm.sx + dm.tx), YD = y => Y(y * dm.sy + dm.ty);
 
   // centre lines of a sheet or page, dash-dot as on a technical drawing
   const centreLines = (x, y, w, h, color, alpha) => {
@@ -341,13 +392,19 @@ function drawPreview() {
     drawGuides();
     return;
   }
-  if (r.page && $('showPage').checked) { // the page, dashed
-    const [px, py, pw, ph] = r.page;
+  // the page where it is now: [x, y, w, h]
+  const pg = r.page && [r.page[0] * dm.sx + dm.tx, r.page[1] * dm.sy + dm.ty, r.page[2] * dm.sx, r.page[3] * dm.sy];
+  if (pg && $('showPage').checked) { // the page, dashed
     ctx.strokeStyle = muted; ctx.globalAlpha = .7; ctx.setLineDash([4, 4]);
-    ctx.strokeRect(XD(px), YD(py + ph), pw * k, ph * k);
+    ctx.strokeRect(X(pg[0]), Y(pg[1] + pg[3]), pg[2] * k, pg[3] * k);
     ctx.setLineDash([]); ctx.globalAlpha = 1;
   }
-  if (r.page && $('pageLines').checked) centreLines(r.page[0] + ddx, r.page[1] + ddy, r.page[2], r.page[3], muted, .9);
+  if (pg && $('pageLines').checked) centreLines(...pg, muted, .9);
+  if (pg && state.kind !== 'gcode') { // corner handles, to resize
+    ctx.fillStyle = muted; ctx.globalAlpha = .9;
+    [0, 1].forEach(fx => [0, 1].forEach(fy => ctx.fillRect(X(pg[0] + fx * pg[2]) - 3, Y(pg[1] + fy * pg[3]) - 3, 6, 6)));
+    ctx.globalAlpha = 1;
+  }
   if ($('showTravel').checked && r.travels.length) {
     ctx.strokeStyle = muted; ctx.globalAlpha = .6; ctx.setLineDash([2, 3]); ctx.beginPath();
     r.travels.forEach(t => { ctx.moveTo(XD(t[0]), YD(t[1])); ctx.lineTo(XD(t[2]), YD(t[3])); });
@@ -390,21 +447,32 @@ cv.addEventListener('pointerdown', e => {
   const p = toBed(e), what = grabbable(p);
   if (!what) return;
   const pr = paperRect();
-  drag = { what, start: p, dx: 0, dy: 0, moved: false, guides: null,
-    base: what === 'drawing' ? [...state.result.page] : [pr.x, pr.y, pr.w, pr.h] };
-  cv.setPointerCapture(e.pointerId); cv.style.cursor = 'grabbing'; e.preventDefault();
+  drag = { what, start: p, dx: 0, dy: 0, moved: false, guides: null, rect: null,
+    base: what === 'paper' ? [pr.x, pr.y, pr.w, pr.h] : [...state.result.page] };
+  if (what === 'corner') {
+    const [x, y, w, h] = drag.base;
+    drag.corner = cornerAt(p);
+    drag.grip = [x + drag.corner[0] * w - p[0], y + drag.corner[1] * h - p[1]]; // pointer to corner
+  }
+  cv.setPointerCapture(e.pointerId); cv.style.cursor = what === 'corner' ? cornerCursor(drag.corner) : 'grabbing';
+  e.preventDefault();
 });
 cv.addEventListener('pointermove', e => {
   if (!view) return;
   const p = toBed(e);
-  if (!drag) { cv.style.cursor = grabbable(p) ? 'grab' : ''; return; }
+  if (!drag) { cv.style.cursor = hoverCursor(p); return; }
   dragTo(p, e.shiftKey);
   drawPreview(); renderStats();
 });
+function hoverCursor(p) {
+  const c = cornerAt(p);
+  return c ? cornerCursor(c) : grabbable(p) ? 'grab' : '';
+}
 function endDrag(e, cancel) {
   if (!drag) return;
   const d = drag; drag = null;
-  cv.style.cursor = view && grabbable(toBed(e)) ? 'grab' : '';
+  cv.style.cursor = view ? hoverCursor(toBed(e)) : '';
+  if (d.what === 'corner') { if (!cancel && d.rect) endResize(d); else render(); return; }
   if (cancel || (!d.dx && !d.dy)) { render(); return; }
   if (d.what === 'paper') {
     const bed = bedSize(), [cx, cy] = state.paperAt || [bed[0] / 2, bed[1] / 2];
@@ -422,6 +490,24 @@ function endDrag(e, cancel) {
   $('ox').value = num(x); $('oy').value = num(y);
   render();
   say(`Page corner at X ${num(x)}, Y ${num(y)} mm.`);
+  scheduleUpdate(0);
+}
+// A resize sets the scale from the new width, the stretch from the new height, and the page corner.
+function endResize(d) {
+  const [x, y, w, h] = d.base, [nx, ny, nw, nh] = d.rect;
+  const fx = nw / w, fy = nh / h;
+  if (Math.abs(fx - 1) < 1e-9 && Math.abs(fy - 1) < 1e-9) { render(); return; }
+  const scale = Math.max(1, +(+$('scaleNum').value * fx).toFixed(2));
+  const stretch = Math.max(1, +((+$('stretch').value || 100) * fy / fx).toFixed(2));
+  const r = state.result, m = { sx: fx, tx: nx - x * fx, sy: fy, ty: ny - y * fy };
+  r.page = [nx, ny, nw, nh]; // show it where it was dropped until the new plan arrives
+  r.strokes = r.strokes.map(s => s.map((v, i) => i % 2 ? v * m.sy + m.ty : v * m.sx + m.tx));
+  r.travels = r.travels.map(t => [t[0] * m.sx + m.tx, t[1] * m.sy + m.ty, t[2] * m.sx + m.tx, t[3] * m.sy + m.ty]);
+  $('scaleNum').value = num(scale); $('scale').value = scale; $('stretch').value = num(stretch);
+  $('center').checked = false; syncCenter();
+  $('ox').value = num(nx); $('oy').value = num(ny);
+  render();
+  say(`${num(nw)} × ${num(nh)} mm: scale ${num(scale)} %` + (stretch !== 100 ? `, height ${num(stretch)} % of proportional.` : '.'));
   scheduleUpdate(0);
 }
 cv.addEventListener('pointerup', e => endDrag(e, false));
@@ -560,6 +646,7 @@ function wire() {
     scheduleUpdate(inp.tagName === 'TEXTAREA' ? 400 : 120);
   }));
   $('scale').addEventListener('input', e => { $('scaleNum').value = num(+e.target.value); scheduleUpdate(60); });
+  $('unstretch').addEventListener('click', () => { $('stretch').value = '100'; scheduleUpdate(0); });
   $('includeFill').addEventListener('change', e => update({ includeFill: e.target.checked }));
   $('fit').addEventListener('click', async () => {
     const s = readForm(); if (!s) return;
