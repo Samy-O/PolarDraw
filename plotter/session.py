@@ -321,6 +321,11 @@ class Session:
             return self.gcode_line(pen_down(s))
         if what == "center":
             return self.gcode_line(f"{pen_up(s)}\nG90\nG0 X0 Y0 F{s.travel_speed * 60:g}")
+        if what == "top":
+            # centre top of the usable area: the band under the motors is kept clear, the belts are too flat there
+            ux, uy, uw, uh = usable(s)
+            x, y = to_machine(ux + uw / 2, uy + uh, s)
+            return self.gcode_line(f"{pen_up(s)}\nG90\nG0 X{x:.2f} Y{y:.2f} F{s.travel_speed * 60:g}")
         if what == "motors_off":
             return self.gcode_line("M18")
         if what in ("left", "right", "upward", "downward"):
@@ -354,6 +359,8 @@ class Session:
             if m:
                 m.emergency_stop()
             return {"ok": True}
+        if cmd == "quickstop":
+            return self._try(lambda: self._need_machine().quick_stop(pen_up(self.s)))
         if cmd == "continue":
             return self._try(lambda: self._need_machine().cont())
         if cmd not in ("pause", "resume", "stop"):

@@ -628,6 +628,35 @@ class Marlin:
             if was_paused or not self._in_flight:
                 self._pump()
 
+    def quick_stop(self, pen_up=""):
+        """Stop drawing and moving now, and stay connected. M410 empties the firmware's planner at once: its
+        emergency parser acts on it as it arrives. The few lines already in its command queue would still move
+        the pen, so a second M410 follows them, then the pen lifts. A plot stops for good, as with stop()."""
+        if self.state != "ready":
+            raise RuntimeError("Connect to the plotter first.")
+        with self._lock:
+            self._manual.clear()
+            j = self.job
+            if j and j.state in ("running", "pausing", "paused", "stopping"):
+                if j.waiting:
+                    self._raw(b"M108\n", expect_ok=True)  # ends an M0, which would hold the M410 that follows
+                j.next = len(j.lines)
+                j.waiting = None
+                j.state = "stopping"
+            self._raw(b"M410\n", expect_ok=True)
+            # numbered lines not answered yet, or not sent yet: if they go (again), they only stop
+            first = min((n for n, _ in self._in_flight if n is not None), default=self._send_n)
+            for n in range(first, self._next_n):
+                if n in self._history:
+                    self._history[n] = numbered(n, "M410")
+            self._manual.append("M410")
+            pen = clean(pen_up or (j.pen_up if j else ""))
+            if pen:
+                self._manual.append(pen)
+            self.on_log("Stopped moving.")
+            self._push()
+            self._pump()
+
     def cont(self):
         """Continue after an M0/M1 pause (a pen change): M108, which Marlin's emergency parser takes at once."""
         if self.state != "ready":

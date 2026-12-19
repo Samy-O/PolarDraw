@@ -124,6 +124,27 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(self.fake.executed[-1], UP)  # Stop lifts the pen
         self.assertLess(job.done, len(job.lines))
 
+    def test_quick_stop_ends_the_plot_at_once(self):
+        job = Job(drawing(2000), pen_up=UP, pen_down=DOWN)
+        self.m.start_job(job)
+        self.assertTrue(wait_for(lambda: job.done > 40))
+        self.m.quick_stop()
+        self.assertIn("M410", self.fake.received)  # outside the numbering: the emergency parser takes it at once
+        self.assertTrue(wait_for(lambda: job.state == "stopped"))
+        self.assertEqual(self.fake.executed[-2:], ["M410", UP])  # after what was queued: stop again, lift the pen
+        self.assertLess(job.done, len(job.lines))
+        self.assertEqual(self.m.state, "ready")
+        self.m.send_lines(["G0 X5 Y5"])  # still connected
+        self.assertTrue(wait_for(lambda: self.fake.executed[-1] == "G0 X5 Y5"))
+
+    def test_quick_stop_drops_waiting_manual_moves(self):
+        self.m.max_in_flight = 1
+        self.m.send_lines([f"G0 X{i} Y0" for i in range(50)])
+        self.m.quick_stop(pen_up=UP)
+        self.assertTrue(wait_for(lambda: self.fake.executed[-1:] == [UP]))
+        moves = [c for c in self.fake.executed if c.startswith("G0 X")]
+        self.assertLess(len(moves), 5)
+
     def test_pause_lifts_pen_and_resume_puts_it_back(self):
         lines = drawing(3000)
         job = Job(lines, pen_up=UP, pen_down=DOWN)

@@ -126,6 +126,18 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.s.jog("up"), {"ok": True})
         self.assertTrue(wait_for(lambda: "M280 P0 S90 T150" in self.fake.executed))
 
+    def test_top_goes_below_the_motors_band(self):
+        self.connect()
+        self.assertEqual(self.s.jog("top"), {"ok": True})
+        # board 1336 x 2000 centred on the origin, less the 250 mm band at the top
+        self.assertTrue(wait_for(lambda: "G0 X0.00 Y750.00 F3000" in self.fake.executed), self.fake.executed[-3:])
+
+    def test_quick_stop_stays_connected(self):
+        self.connect()
+        self.assertEqual(self.s.job("quickstop"), {"ok": True})
+        self.assertTrue(wait_for(lambda: "M410" in self.fake.executed))
+        self.assertTrue(self.s.machine.connected)
+
     def test_trace_page(self):
         self.connect()
         self.assertIn("error", self.s.jog("outline"))
