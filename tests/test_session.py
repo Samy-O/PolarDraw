@@ -138,6 +138,18 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: "M410" in self.fake.executed))
         self.assertTrue(self.s.machine.connected)
 
+    def test_shadow_traces_the_hull_pen_up(self):
+        self.connect()
+        self.assertIn("error", self.s.shadow())
+        self.s.load_text("a.svg", ATTRACTOR_SVG)
+        self.s.update({})
+        self.assertEqual(self.s.shadow(), {"ok": True})
+        self.assertTrue(wait_for(lambda: sum(c.startswith("G0 X") and c.endswith("F1500") for c in self.fake.executed) >= 3))
+        i = self.fake.executed.index("G90", len(self.fake.executed) - 50)
+        self.assertEqual(self.fake.executed[i + 1], "M280 P0 S90 T150")  # pen up first
+        moves = [c for c in self.fake.executed[i + 2:] if c.startswith("G0 X")]
+        self.assertEqual(moves[0], moves[-1])  # a closed loop
+
     def test_trace_page(self):
         self.connect()
         self.assertIn("error", self.s.jog("outline"))

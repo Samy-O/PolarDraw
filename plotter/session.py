@@ -10,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
-from .gcode import (Settings, bounds_message, build_plan, fit_scale, out_of_board, out_of_board_message, pen_down,
+from .gcode import (Settings, bounds_message, build_plan, convex_hull, fit_scale, out_of_board, out_of_board_message, pen_down,
                     pen_up, preview_gcode, simplify, to_board, to_machine, usable)
 from .marlin import BAUD, Job, Marlin, list_ports
 from .svgload import load_svg, strokes_of
@@ -311,6 +311,24 @@ class Session:
             return {"error": f"Not sent: X{bad[0][1]:g} Y{bad[0][2]:g} is off the board "
                              f"(X ±{self.s.board_w / 2:g}, Y ±{self.s.board_h / 2:g})."}
         return self._try(lambda: self._need_machine().send_lines(lines))
+
+    def shadow(self):
+        """Move the raised pen around the convex hull of what would be drawn, to place the paper under it."""
+        s = self.s
+        if self.raw_gcode is not None:
+            strokes, _ = preview_gcode(self.raw_gcode, s)
+        elif self.plan:
+            if self.plan.out_of_bounds:
+                return {"error": "Not traced. " + self.plan.bounds_message}
+            strokes = self.plan.strokes
+        else:
+            strokes = []
+        hull = convex_hull([tuple(p) for st in strokes for p in st])
+        if not hull:
+            return {"error": "Nothing to trace yet. Open an SVG with visible strokes."}
+        f = s.travel_speed * 60 / 2
+        moves = [f"G0 X{mx:.2f} Y{my:.2f} F{f:g}" for mx, my in (to_machine(x, y, s) for x, y in hull + hull[:1])]
+        return self.gcode_line("\n".join(["G90", pen_up(s)] + moves))
 
     def jog(self, what, step=None):
         s = self.s

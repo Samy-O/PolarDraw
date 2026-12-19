@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from plotter.gcode import (Settings, build_plan, fit_scale, order_strokes, out_of_board, place, preview_gcode,
+from plotter.gcode import (Settings, build_plan, convex_hull, fit_scale, order_strokes, out_of_board, place, preview_gcode,
                            to_machine)
 from plotter.svgload import load_svg, parse_length, strokes_of
 
@@ -81,6 +81,11 @@ class PlanTests(unittest.TestCase):
         (st,), page = place([[(0, 0), (100, 0)]], 100, 50, s)
         self.assertEqual(page[2:], (50, 100))
         self.assertEqual(st, [(50, 100), (50, 0)])  # the page's top edge becomes its right edge
+
+    def test_convex_hull(self):
+        pts = [(0, 0), (2, 0), (1, 1), (2, 2), (0, 2), (1, 0), (0, 0)]
+        self.assertEqual(convex_hull(pts), [(0, 0), (2, 0), (2, 2), (0, 2)])
+        self.assertEqual(convex_hull([(1, 1)]), [(1, 1)])
 
     def test_stretch_scales_the_height_only(self):
         s = small(center=False, stretch=50)
