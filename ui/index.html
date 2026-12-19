@@ -22,6 +22,10 @@
         <small id="fileInfo">or drop it anywhere · G-code works too</small>
       </button>
       <input type="file" id="fileInput" accept=".svg,.gcode,.gco,.nc,.ngc" hidden>
+      <div class="recentBox" id="recentBox" hidden>
+        <div class="recentHead">Recent <small>click to add to the board</small></div>
+        <div class="recent" id="recent"></div>
+      </div>
       <div class="layers" id="layers"></div>
       <label class="check" id="fillRow" hidden><input type="checkbox" id="includeFill"><span id="fillText">Include fill-only shapes</span></label>
       <label class="check" id="penChangeRow"><input type="checkbox" data-key="pen_change">Pause for a pen change between layers</label>

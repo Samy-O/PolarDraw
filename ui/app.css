@@ -42,6 +42,13 @@ input,textarea,.log{user-select:text;-webkit-user-select:text}
 .drop:hover,.drop.over{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
 .drop b{font-weight:500;font-size:14.3px;word-break:break-all}
 .drop small{color:var(--muted);font-size:13.2px}
+/* recent SVGs, from the browser's storage */
+.recentHead{font-size:13.2px;margin:0 0 6.6px}
+.recentHead small{color:var(--muted)}
+.recent{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6.6px;margin:0 0 11px}
+button.thumb{display:flex;flex-direction:column;gap:3px;padding:4px;min-width:0}
+.thumb img{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:#f4f2ec;border-radius:4px;box-sizing:border-box;padding:3px}
+.thumb span{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .layers{margin:0 0 4px}
 .layer{display:flex;align-items:center;gap:8.8px;margin:0 0 8.8px;font-size:14.3px}
 .layer .sw{flex:none;width:11px;height:11px;border-radius:2.2px;border:1px solid var(--line)}
