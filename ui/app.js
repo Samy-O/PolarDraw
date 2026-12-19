@@ -158,6 +158,7 @@ async function loadFile(file) {
   say('Reading ' + file.name + '…', 0);
   const text = await file.text();
   const r = await call('load_text', file.name, text);
+  if (r && r.kind === 'svg') remember(file.name, text);
   await applyLoaded(r);
 }
 async function applyLoaded(r) {
@@ -198,6 +199,40 @@ async function pasteCopy() {
   if (state.clip === null) return;
   const r = await itemCall('duplicate', state.clip);
   if (r && !r.error) { state.clip = r.id; say(`Pasted a copy of ${r.name}. Drag it into place.`); }
+}
+
+/* ---------- recent SVGs, kept in the browser's storage ---------- */
+const RECENT_KEY = 'polardraw.recent', RECENT_MAX = 8, RECENT_CHARS = 500000; // larger files are not kept
+function recentList() {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY));
+    return Array.isArray(v) ? v.filter(x => x && typeof x.name === 'string' && typeof x.text === 'string') : [];
+  } catch (e) { return []; }
+}
+function remember(name, text) {
+  if (text.length > RECENT_CHARS) return;
+  let list = [{ name, text }, ...recentList().filter(x => !(x.name === name && x.text === text))].slice(0, RECENT_MAX);
+  while (list.length) { // the storage is full: drop the oldest
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); break; } catch (e) { list = list.slice(0, -1); }
+  }
+  buildRecent();
+}
+function buildRecent() {
+  const box = $('recent'), list = recentList(); box.textContent = '';
+  $('recentBox').hidden = !list.length;
+  list.forEach(x => {
+    const b = el('button', 'thumb'), img = el('img'), cap = el('span');
+    b.type = 'button'; b.title = `Add ${x.name} to the board`;
+    img.alt = ''; img.draggable = false; img.decoding = 'async';
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(x.text); // an image: its scripts never run
+    cap.textContent = x.name;
+    b.append(img, cap);
+    b.addEventListener('click', async () => {
+      const r = await call('load_text', x.name, x.text);
+      if (r && !r.error) { remember(x.name, x.text); await applyLoaded(r); }
+    });
+    box.append(b);
+  });
 }
 
 /* ---------- a chime when the plot waits: the next drawing, or a pen change ---------- */
@@ -845,6 +880,7 @@ function wire() {
   const init = await api.init();
   state.settings = init.settings; state.defaults = init.defaults; state.conn = init.conn;
   OPEN_TEXT.name = $('fileName').textContent; OPEN_TEXT.info = $('fileInfo').textContent;
+  buildRecent();
   fillForm(init.settings);
   $('baud').value = init.conn.baud || '250000';
   fillPorts(init.ports, init.conn.port || null);
