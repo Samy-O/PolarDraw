@@ -129,6 +129,18 @@ input[type=checkbox]:focus-visible{outline:2.2px solid var(--ink);outline-offset
 .stage{display:flex;flex-direction:column;min-width:0;min-height:0;padding:17.6px;gap:13.2px}
 .bench{position:relative;flex:1;min-height:0;overflow:hidden}
 .bench canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* the selected drawing, when there are several: a soft glow, and a gleam running round its frame */
+@property --gleam{syntax:'<angle>';inherits:false;initial-value:0deg}
+.selBox{position:absolute;pointer-events:none;border-radius:4px;box-sizing:border-box;
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 70%,transparent),0 0 18px 2px color-mix(in srgb,var(--accent) 35%,transparent),inset 0 0 22px color-mix(in srgb,var(--accent) 12%,transparent);
+  animation:selGlow 2.6s ease-in-out infinite}
+.selBox::before{content:"";position:absolute;inset:-1.5px;border-radius:5px;padding:1.5px;
+  background:conic-gradient(from var(--gleam),transparent 0deg 250deg,color-mix(in srgb,var(--accent) 60%,#fff) 310deg,#fff 330deg,transparent 345deg);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
+  animation:selGleam 2.6s linear infinite}
+.selBox[hidden]{display:none}
+@keyframes selGleam{to{--gleam:360deg}}
+@keyframes selGlow{50%{box-shadow:0 0 0 1px var(--accent),0 0 26px 4px color-mix(in srgb,var(--accent) 50%,transparent),inset 0 0 26px color-mix(in srgb,var(--accent) 18%,transparent)}}
 .bench.over::after{content:"";position:absolute;inset:6px;border:1px dashed var(--ink);border-radius:6.6px;pointer-events:none}
 .notice{background:var(--warn-bg);color:var(--warn);border-radius:6.6px;padding:8.8px 11px;font-size:14.3px;align-self:center;max-width:720px}
 .notice.danger{color:var(--danger)}

@@ -10,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
-from .gcode import (Settings, bounds_message, build_plan, convex_hull, fit_scale, out_of_board, out_of_board_message, pen_down,
+from .gcode import (Settings, bounds_message, build_plan, convex_hull, fit_scale, join_plans, out_of_board, out_of_board_message, pen_down,
                     pen_up, preview_gcode, simplify, to_board, to_machine, usable)
 from .marlin import BAUD, Job, Marlin, list_ports
 from .svgload import load_svg, strokes_of
@@ -40,6 +40,20 @@ def _flat(points):
     return [round(v, 2) for p in points for v in p]
 
 
+PLACE_KEYS = ("scale", "stretch", "rotate", "center", "origin_x", "origin_y")  # each drawing's own settings
+DUPLICATE_OFFSET = 10.0  # mm right and down, for a pasted copy
+
+
+class Item:
+    """One drawing on the board: an SVG with its layers and its own placement."""
+
+    def __init__(self, item_id, name, drawing, layers_on, include_fill, place):
+        self.id, self.name, self.drawing = item_id, name, drawing
+        self.layers_on, self.include_fill = layers_on, include_fill
+        self.place = place      # PLACE_KEYS -> value
+        self.page = None        # where the last plan put its page: (x, y, w, h)
+
+
 class Session:
     def __init__(self, emit, dialogs=None, config_file=None, opener=None):
         self.emit = emit
@@ -50,15 +64,41 @@ class Session:
         self.s = Settings.from_dict(cfg.get("plot"))
         self.conn = {**CONN_DEFAULTS, **cfg.get("plotter", {})}
         self.ui = cfg.get("ui", {})
-        self.drawing = None
-        self.raw_gcode = None
+        self.items = []         # the drawings on the board, plotted in this order
+        self.sel = None         # the selected one: the page's Drawing and Placement settings are its own
+        self._next_id = 1
+        self.raw_gcode = None   # or a G-code file, sent as is, alone
         self.file_name = None
-        self.layers_on = {}
-        self.include_fill = False
         self.plan = None
         self.machine = None
         self._lock = threading.Lock()
         self._save_timer = None
+
+    # the selected drawing's
+    @property
+    def drawing(self):
+        return self.sel.drawing if self.sel else None
+
+    @property
+    def layers_on(self):
+        return self.sel.layers_on if self.sel else {}
+
+    @property
+    def include_fill(self):
+        return self.sel.include_fill if self.sel else False
+
+    def _settings_for(self, item):
+        return Settings.from_dict({**self.s.to_dict(), **item.place})
+
+    def _keep_place(self):
+        """The form's placement settings belong to the selected drawing."""
+        if self.sel:
+            self.sel.place = {k: getattr(self.s, k) for k in PLACE_KEYS}
+
+    def _select(self, item):
+        self.sel = item
+        if item:
+            self.s = self._settings_for(item)
 
     # ---------- settings ----------
     def _read_config(self):
@@ -81,7 +121,9 @@ class Session:
         if open_path and Path(open_path).is_file():
             p = Path(open_path)
             opened = self.load_text(p.name, p.read_text(encoding="utf-8", errors="replace"))
-        return {"settings": self.s.to_dict(), "conn": self.conn, "ui": self.ui, "opened": opened,
+        # a page opened again (a browser reload) shows the drawings already on the board
+        shown = self._selected_info() if opened is None and (self.items or self.raw_gcode is not None) else None
+        return {"settings": self.s.to_dict(), "conn": self.conn, "ui": self.ui, "opened": opened, "shown": shown,
                 "defaults": Settings().to_dict(), "status": self._status(), "ports": list_ports()}
 
     def ports(self):
@@ -105,35 +147,101 @@ class Session:
 
     # ---------- files ----------
     def load_text(self, name, text):
-        """Load a drawing from its name and content (used by Open and by drag and drop)."""
+        """Open a file from its name and content (Open, drag and drop, the recent files). An SVG is added to the
+        drawings on the board and selected; G-code replaces them all, as it is sent as is."""
         try:
-            if name.lower().endswith(".svg") or text.lstrip()[:200].lstrip("﻿").startswith(("<?xml", "<svg")):
-                drawing = load_svg(text.lstrip("﻿"))
-                self.drawing, self.raw_gcode = drawing, None
+            if name.lower().endswith(".svg") or text.lstrip()[:200].lstrip("\ufeff").startswith(("<?xml", "<svg")):
+                drawing = load_svg(text.lstrip("\ufeff"))
             else:
-                self.raw_gcode, self.drawing = text, None
+                drawing = None
         except Exception as e:  # a bad file must not break the app
             return {"error": f"Could not read {name}: {e}"}
-        self.file_name = name
-        fitted = False
-        if self.drawing:
-            self.s.stretch = 100.0  # a new drawing starts in its own proportions
-            names = [L.name.lower() for L in self.drawing.layers]
-            self.layers_on = {L.key: n not in ("paper", "background") for L, n in zip(self.drawing.layers, names)}
-            if self.drawing.layers and not any(self.layers_on.values()):
-                self.layers_on = {L.key: True for L in self.drawing.layers}
-            self.include_fill = self.drawing.fill_only > 0 and not any(
-                strokes_of(L, False) for L in self.drawing.layers)
-            _, pw, ph, _ = self._layout()
-            w, h = (ph, pw) if self.s.rotate else (pw, ph)
-            k = self.s.scale / 100
-            _, _, area_w, area_h = usable(self.s)
-            if w * k > area_w or h * k * self.s.stretch / 100 > area_h:
-                self.s.scale = fit_scale(pw, ph, self.s)
-                self.s.center = True
-                fitted = True
-        return {"name": name, "kind": "svg" if self.drawing else "gcode", "fitted": fitted,
-                "settings": self.s.to_dict(), "drawing": self._drawing_info()}
+        with self._lock:
+            fitted = False
+            if drawing is None:
+                self.raw_gcode, self.items, self.sel, self.file_name = text, [], None, name
+            else:
+                if self.raw_gcode is not None:
+                    self.raw_gcode, self.items, self.sel = None, [], None
+                names = [L.name.lower() for L in drawing.layers]
+                layers_on = {L.key: n not in ("paper", "background") for L, n in zip(drawing.layers, names)}
+                if drawing.layers and not any(layers_on.values()):
+                    layers_on = {L.key: True for L in drawing.layers}
+                include_fill = drawing.fill_only > 0 and not any(strokes_of(L, False) for L in drawing.layers)
+                self._keep_place()
+                # where the last one was, in its own proportions
+                place = {**{k: getattr(self.s, k) for k in PLACE_KEYS}, "stretch": 100.0}
+                item = Item(self._next_id, name, drawing, layers_on, include_fill, place)
+                self._next_id += 1
+                self.items.append(item)
+                self._select(item)
+                _, pw, ph, _ = self._layout()
+                w, h = (ph, pw) if self.s.rotate else (pw, ph)
+                k = self.s.scale / 100
+                _, _, area_w, area_h = usable(self.s)
+                if w * k > area_w or h * k * self.s.stretch / 100 > area_h:
+                    self.s.scale = fit_scale(pw, ph, self.s)
+                    self.s.center = True
+                    fitted = True
+                self._keep_place()
+            return {**self._selected_info(), "fitted": fitted}
+
+    def _selected_info(self):
+        """What the page shows of the selected drawing: its name, layers and settings."""
+        if self.raw_gcode is not None:
+            return {"name": self.file_name, "kind": "gcode", "id": None, "settings": self.s.to_dict(),
+                    "drawing": None, "count": 0}
+        return {"name": self.sel.name if self.sel else None, "kind": "svg" if self.sel else None,
+                "id": self.sel.id if self.sel else None, "settings": self.s.to_dict(),
+                "drawing": self._drawing_info(), "count": len(self.items)}
+
+    def _find(self, item_id):
+        it = next((x for x in self.items if x.id == item_id), None)
+        if not it:
+            raise KeyError("That drawing is no longer on the board.")
+        return it
+
+    def select(self, item_id):
+        """Select a drawing: the Drawing and Placement settings become its own."""
+        with self._lock:
+            try:
+                it = self._find(item_id)
+            except KeyError as e:
+                return {"error": str(e.args[0])}
+            self._keep_place()
+            self._select(it)
+            return {**self._selected_info(), "result": self._plan_result()}
+
+    def remove(self, item_id):
+        with self._lock:
+            try:
+                it = self._find(item_id)
+            except KeyError as e:
+                return {"error": str(e.args[0])}
+            self._keep_place()
+            i = self.items.index(it)
+            self.items.remove(it)
+            if self.sel is it:
+                self._select(self.items[min(i, len(self.items) - 1)] if self.items else None)
+            return {**self._selected_info(), "removed": it.name, "result": self._plan_result()}
+
+    def duplicate(self, item_id):
+        """A copy of a drawing, placed a little right of and below it, and selected."""
+        with self._lock:
+            try:
+                src = self._find(item_id)
+            except KeyError as e:
+                return {"error": str(e.args[0])}
+            self._keep_place()
+            place = dict(src.place)
+            if src.page:
+                place.update(center=False, origin_x=round(src.page[0] + DUPLICATE_OFFSET, 2),
+                             origin_y=round(src.page[1] - DUPLICATE_OFFSET, 2))
+            it = Item(self._next_id, src.name, src.drawing, dict(src.layers_on), src.include_fill, place)
+            self._next_id += 1
+            self.items.insert(self.items.index(src) + 1, it)
+            self._select(it)
+            return {**self._selected_info(), "result": self._plan_result()}
 
     def _drawing_info(self):
         d = self.drawing
@@ -168,10 +276,11 @@ class Session:
         """Apply the form's settings and return the preview and the numbers to show."""
         with self._lock:
             self.s = Settings.from_dict({**self.s.to_dict(), **settings})
-            if layers_on is not None:
-                self.layers_on.update(layers_on)
-            if include_fill is not None:
-                self.include_fill = bool(include_fill)
+            self._keep_place()
+            if self.sel and layers_on is not None:
+                self.sel.layers_on.update(layers_on)
+            if self.sel and include_fill is not None:
+                self.sel.include_fill = bool(include_fill)
             self._save_soon()
             return self._plan_result()
 
@@ -182,15 +291,17 @@ class Session:
                 _, pw, ph, _ = self._layout()
                 self.s.scale = fit_scale(pw, ph, self.s)
                 self.s.center = True
+            self._keep_place()
             self._save_soon()
             return {"settings": self.s.to_dict(), **self._plan_result()}
 
-    def _layout(self):
+    def _layout(self, item=None):
         """The layers to draw and the size to place them by: the SVG's page, or the drawing's own outline when
         it reaches outside the page (shapes enlarged past it in Inkscape), so that what is drawn is what gets
         placed, scaled and measured. Returns (layers, width, height, notice or None)."""
-        d = self.drawing
-        layers = [(L.name, strokes_of(L, self.include_fill)) for L in d.layers if self.layers_on.get(L.key, True)]
+        item = item or self.sel
+        d = item.drawing
+        layers = [(L.name, strokes_of(L, item.include_fill)) for L in d.layers if item.layers_on.get(L.key, True)]
         pts = [p for _, sts in layers for st in sts for p in st]
         if not pts:
             return layers, d.width, d.height, None
@@ -212,23 +323,35 @@ class Session:
             self.plan = None
             strokes, travels = preview_gcode(self.raw_gcode, self.s)
             bad = out_of_board(self.raw_gcode, self.s)
-            return {"board": board, "page": None, "strokes": [_flat(simplify(s, PREVIEW_STEP)) for s in strokes],
-                    "travels": [_flat(t) for t in travels[:MAX_TRAVELS]],
+            return {"board": board, "page": None, "sel": None,
+                    "items": [{"id": None, "name": self.file_name, "page": None,
+                               "strokes": [_flat(simplify(s, PREVIEW_STEP)) for s in strokes],
+                               "travels": [_flat(t) for t in travels[:MAX_TRAVELS]]}],
                     "notes": [out_of_board_message(bad, self.s)] if bad else [], "oob": bool(bad),
                     "stats": {"lines": self.raw_gcode.count("\n"), "strokes": len(strokes)}}
-        if not self.drawing:
+        if not self.items:
             self.plan = None
-            return {"board": board, "page": None, "strokes": [], "travels": [], "notes": [], "stats": None,
+            return {"board": board, "page": None, "sel": None, "items": [], "notes": [], "stats": None,
                     "oob": False}
-        layers, pw, ph, overflow = self._layout()
-        p = self.plan = build_plan(layers, pw, ph, self.s)
+        plans, notes, out = [], [], []
+        many = len(self.items) > 1
+        last = len(self.items) - 1
+        for i, it in enumerate(self.items):
+            layers, pw, ph, overflow = self._layout(it)
+            ip = build_plan(layers, pw, ph, self._settings_for(it), header=i == 0, footer=i == last)
+            it.page = ip.page
+            plans.append(ip)
+            name = f"{it.name}: " if many else ""
+            notes += [name + n for n in ([overflow] if overflow else []) + ip.notes + it.drawing.warnings]
+            out.append({"id": it.id, "name": it.name, "page": [round(v, 2) for v in ip.page],
+                        "strokes": [_flat(simplify(s, PREVIEW_STEP)) for s in ip.strokes],
+                        "travels": [_flat(t) for t in ip.travels[:MAX_TRAVELS]]})
+        p = self.plan = join_plans(plans, [it.name for it in self.items], self.items.index(self.sel))
         changes = sum(1 for line in p.gcode.splitlines() if line.startswith("M0 "))
         lo, hi = to_machine(*p.pen_min, self.s), to_machine(*p.pen_max, self.s)
         return {
             "board": board, "page": [round(v, 2) for v in p.page], "oob": p.out_of_bounds,
-            "strokes": [_flat(simplify(s, PREVIEW_STEP)) for s in p.strokes],
-            "travels": [_flat(t) for t in p.travels[:MAX_TRAVELS]],
-            "notes": ([overflow] if overflow else []) + p.notes + self.drawing.warnings,
+            "sel": self.sel.id, "items": out, "notes": notes,
             "stats": {"draw_m": p.draw_len / 1000, "travel_m": p.travel_len / 1000, "lifts": p.lifts,
                       "seconds": p.seconds, "lines": p.gcode.count("\n"), "pen_changes": changes,
                       "range": [*lo, *hi] if p.strokes else None},
@@ -412,7 +535,8 @@ class Session:
             return chk
         text = self.current_gcode()
         plan = self.plan if self.raw_gcode is None else None
-        name = self.file_name or self.conn.get("name") or "plot"
+        name = (self.file_name if self.raw_gcode is not None else " + ".join(it.name for it in self.items)) \
+            or self.conn.get("name") or "plot"
         job = Job(text.splitlines(), plan.times if plan else None, name=name, pen_up=pen_up(self.s),
                   pen_down=pen_down(self.s))
         self.save_config()

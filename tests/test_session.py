@@ -40,18 +40,61 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(r["fitted"])
         self.assertEqual(r["settings"]["scale"], 43.2)  # (1336 - 2 * 20) / 3000
 
+    def test_several_drawings_are_plotted_one_after_the_other(self):
+        a = self.s.load_text("a.svg", ATTRACTOR_SVG)
+        b = self.s.load_text("b.svg", ATTRACTOR_SVG)
+        self.assertEqual((b["count"], b["id"]), (2, a["id"] + 1))
+        r = self.s.update({"scale": 50, "center": False, "origin_x": 100, "origin_y": 100})  # b only
+        self.assertEqual([it["id"] for it in r["items"]], [a["id"], b["id"]])
+        self.assertEqual(r["sel"], b["id"])
+        self.assertEqual(r["items"][1]["page"][:2], [100, 100])
+        self.assertNotEqual(r["items"][0]["page"][:2], [100, 100])
+        gcode = self.s.current_gcode()
+        self.assertEqual(gcode.count("G28 X Y"), 1)  # one header
+        self.assertEqual(gcode.count("M400"), 1)     # one footer
+        self.assertIn("M0 Done a.svg. Next b.svg, then continue", gcode)
+        # selecting a gives its own settings back
+        sel = self.s.select(a["id"])
+        self.assertEqual(sel["settings"]["scale"], 100)
+        self.assertEqual(sel["result"]["sel"], a["id"])
+
+        self.connect()
+        self.assertEqual(self.s.send(), {"ok": True})
+        job = self.s.machine.job
+        self.assertTrue(wait_for(lambda: job.waiting))  # waits after a, for b
+        self.assertIn("Next b.svg", job.waiting)
+        self.assertEqual(self.s.job("continue"), {"ok": True})
+        self.assertTrue(wait_for(lambda: job.state == "done"))
+
+    def test_duplicate_and_remove(self):
+        a = self.s.load_text("a.svg", ATTRACTOR_SVG)
+        page = self.s.update({})["page"]
+        c = self.s.duplicate(a["id"])
+        self.assertEqual((c["count"], c["name"]), (2, "a.svg"))
+        self.assertNotEqual(c["id"], a["id"])
+        cpage = c["result"]["page"]
+        self.assertAlmostEqual(cpage[0], page[0] + 10, places=1)  # a little right of and below it
+        self.assertAlmostEqual(cpage[1], page[1] - 10, places=1)
+        self.assertEqual(cpage[2:], page[2:])
+        r = self.s.remove(c["id"])
+        self.assertEqual((r["count"], r["id"], r["removed"]), (1, a["id"], "a.svg"))
+        r = self.s.remove(a["id"])
+        self.assertEqual((r["count"], r["id"], r["result"]["items"]), (0, None, []))
+        self.assertIn("error", self.s.duplicate(a["id"]))
+        self.assertIsNone(self.s.current_gcode())
+
     def test_update_returns_preview(self):
         self.s.load_text("a.svg", ATTRACTOR_SVG)
         r = self.s.update({"scale": 100})
         self.assertEqual(r["board"], [1336, 2000])
-        self.assertEqual(len(r["strokes"]), 2)
+        self.assertEqual(len(r["items"][0]["strokes"]), 2)
         self.assertEqual(r["stats"]["lifts"], 2)
         self.assertFalse(r["oob"])
         x0, y0, x1, y1 = r["stats"]["range"]
         # centred across, and in the height below the 250 mm band under the motors: 125 mm below the origin
         self.assertTrue(-148.5 <= x0 < x1 <= 148.5 and -230 <= y0 < y1 <= -20, (x0, x1, y0, y1))
         r = self.s.update({}, layers_on={"paper": True})
-        self.assertEqual(len(r["strokes"]), 3)
+        self.assertEqual(len(r["items"][0]["strokes"]), 3)
 
     def test_drawing_outside_its_page_is_placed_by_its_outline(self):
         # an A4 page whose rectangle was enlarged far past it in Inkscape, as in a plot that went wrong
@@ -63,11 +106,12 @@ class SessionTests(unittest.TestCase):
         self.assertIn("outside its 210 × 297 mm SVG page", p["notes"][0])
         x, y, w, h = p["page"]
         self.assertAlmostEqual(w / h, 528 / 902, places=3)  # the drawing's size, not the page's
-        xs, ys = p["strokes"][0][0::2], p["strokes"][0][1::2]
+        xs, ys = p["items"][0]["strokes"][0][0::2], p["items"][0]["strokes"][0][1::2]
         self.assertAlmostEqual(min(xs), x, delta=0.1)
         self.assertAlmostEqual(max(ys), y + h, delta=0.1)
         self.assertLessEqual(y + h, 2000 - 250)  # and below the band under the motors
         # a drawing inside its page is still placed by the page
+        self.s.remove(r["id"])
         self.s.load_text("a.svg", ATTRACTOR_SVG)
         self.assertFalse(any("outside its" in n for n in self.s.update({})["notes"]))
 
@@ -80,7 +124,7 @@ class SessionTests(unittest.TestCase):
         r = self.s.load_text("x.gcode", "G90\nM280 P0 S90\nG0 X10 Y10\nM280 P0 S25\nG1 X20 Y10\nM280 P0 S90\n")
         self.assertEqual(r["kind"], "gcode")
         p = self.s.update({})
-        self.assertEqual(p["strokes"], [[678, 1010, 688, 1010]])
+        self.assertEqual(p["items"][0]["strokes"], [[678, 1010, 688, 1010]])
         self.assertFalse(p["oob"])
         self.s.load_text("x.gcode", "G0 X0 Y0\nG1 X900 Y0\n")
         p = self.s.update({})

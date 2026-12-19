@@ -23,7 +23,7 @@ ICON = HERE / "assets" / "icon.png"
 def say(msg):
     if sys.stdout:  # a frozen windowed app, or pythonw, has no console to print to
         print(msg, flush=True)
-METHODS = ["init", "ports", "set_conn", "set_ui", "load_text", "save_gcode", "gcode_text", "update", "fit", "connect",
+METHODS = ["init", "ports", "set_conn", "set_ui", "load_text", "select", "remove", "duplicate", "save_gcode", "gcode_text", "update", "fit", "connect",
            "disconnect", "gcode_line", "jog", "shadow", "job", "answer_prompt", "check_send", "send"]
 
 
@@ -42,6 +42,9 @@ class Api:
     def set_conn(self, conn): return self._s.set_conn(conn)
     def set_ui(self, ui): return self._s.set_ui(ui)
     def load_text(self, name, text): return self._s.load_text(name, text)
+    def select(self, item_id): return self._s.select(item_id)
+    def remove(self, item_id): return self._s.remove(item_id)
+    def duplicate(self, item_id): return self._s.duplicate(item_id)
     def save_gcode(self): return self._s.save_gcode()
     def gcode_text(self): return self._s.current_gcode()
     def update(self, settings, layers_on=None, include_fill=None): return self._s.update(settings, layers_on, include_fill)
