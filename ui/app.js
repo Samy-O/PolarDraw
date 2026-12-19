@@ -502,7 +502,7 @@ function renderButtons() {
   const manualOk = s.conn === 'connected' && !(busy && j.state !== 'paused');
   document.querySelectorAll('[data-jog]').forEach(b => { b.disabled = !manualOk; });
   $('manualSend').disabled = !manualOk;
-  $('estop').disabled = s.conn !== 'connected';
+  $('estop').disabled = $('quickStop').disabled = s.conn !== 'connected';
   $('connect').disabled = busy;
 }
 function readConn() {
@@ -613,6 +613,10 @@ function wire() {
   $('cont').addEventListener('click', () => call('job', 'continue'));
   $('stop').addEventListener('click', async () => {
     if (await ask('Stop the plot?', 'The pen lifts once the moves already sent are done. A stopped plot cannot be resumed.', 'Stop')) call('job', 'stop');
+  });
+  $('quickStop').addEventListener('click', async () => {
+    const r = await call('job', 'quickstop');
+    if (r && r.ok) say('Stopped.');
   });
   $('estop').addEventListener('click', () => call('job', 'estop'));
 
