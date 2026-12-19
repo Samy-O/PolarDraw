@@ -1,7 +1,7 @@
 """PolarDraw: plot SVGs on a Makelangelo polargraph (Huge or 5), streamed over USB serial.
 
     python app.py            desktop window (pywebview, Edge WebView2 on Windows)
-    python app.py --browser  same app in your browser, served on 127.0.0.1 (fallback, and for tests)
+    python app.py --browser  same app in your browser, served on all interfaces (fallback, and for tests)
 """
 import importlib.util
 import json
@@ -157,7 +157,7 @@ def run_browser(port=8765, open_browser=True):
                 result = {"error": str(e)}
             self._json(result)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     url = f"http://127.0.0.1:{port}/#http"
     say(f"{APP} {__version__} running at {url}  (Ctrl+C to quit)")
     if open_browser:
