@@ -1,9 +1,9 @@
-// PolarDraw page. Talks to plotter/session.py: through pywebview in the desktop window,
-// or over HTTP when served by `app.py --browser` (the URL then ends in #http).
+// PolarDraw page. Talks to plotter/session.py: through pywebview in the desktop window (its URL ends in
+// #desktop), or else over HTTP, when served by `app.py --browser`.
 'use strict';
 const $ = id => document.getElementById(id);
 const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
-const HTTP = location.hash === '#http';
+const HTTP = location.hash !== '#desktop';
 let api = null;
 
 /* ---------- bridge ---------- */

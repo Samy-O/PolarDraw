@@ -94,8 +94,10 @@ def run_window():
             return (r[0] if isinstance(r, (list, tuple)) else r) or None
 
     session = Session(emit, Dialogs())
-    w = webview.create_window(APP, str(UI / "index.html"), js_api=Api(session, file_arg()), width=1280, height=820,
-                              min_size=(1080, 600), background_color="#0e1114", text_select=False)
+    # #desktop tells the page to use pywebview's bridge rather than HTTP
+    w = webview.create_window(APP, str(UI / "index.html") + "#desktop", js_api=Api(session, file_arg()),
+                              width=1280, height=820, min_size=(1080, 600), background_color="#0e1114",
+                              text_select=False)
     holder["w"] = w
     w.events.closing += lambda: session.close()
     # Private mode: a fresh browser profile and a free port on each start. Without it pywebview keeps a cache on a
@@ -158,7 +160,7 @@ def run_browser(port=8765, open_browser=True):
             self._json(result)
 
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    url = f"http://127.0.0.1:{port}/#http"
+    url = f"http://127.0.0.1:{port}/"
     say(f"{APP} {__version__} running at {url}  (Ctrl+C to quit)")
     if open_browser:
         import webbrowser
