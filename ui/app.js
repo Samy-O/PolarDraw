@@ -29,6 +29,8 @@ window.onPy = onPy;
 /* ---------- state ---------- */
 const state = {
   settings: {}, defaults: {}, conn: {}, drawing: null, kind: null,
+  sel: null,  // id of the selected drawing: the Drawing and Placement settings are its own
+  clip: null, // id of the drawing copied with Ctrl+C
   result: null, status: { conn: 'off' }, ports: [],
   paperAt: null, // centre of the paper outline on the bed, once dragged; else the middle of the bed
 };
@@ -146,6 +148,7 @@ async function update(extra = {}) {
   if (my !== seq || !r) return;
   state.settings = { ...state.settings, ...s };
   state.result = r;
+  if (r.sel !== undefined) state.sel = r.sel;
   render();
 }
 
@@ -154,18 +157,70 @@ async function loadFile(file) {
   if (!file) return;
   say('Reading ' + file.name + '…', 0);
   const text = await file.text();
-  await applyLoaded(await call('load_text', file.name, text));
+  const r = await call('load_text', file.name, text);
+  await applyLoaded(r);
 }
 async function applyLoaded(r) {
   if (!r || r.error) return;
-  state.kind = r.kind; state.drawing = r.drawing;
-  fillForm(r.settings);
-  $('fileName').textContent = r.name;
-  const d = r.drawing;
-  $('fileInfo').textContent = d ? `${num(d.page[0])} × ${num(d.page[1])} mm page` : 'G-code, sent as is';
-  buildLayers();
-  say(r.fitted ? 'The page is larger than the board: scaled to fit.' : 'Loaded ' + r.name + '.');
+  showSelected(r);
+  say(r.fitted ? 'The page is larger than the board: scaled to fit.' : r.count > 1 ? `Added ${r.name}: ${r.count} drawings on the board.` : 'Loaded ' + r.name + '.');
   await update();
+}
+// The selected drawing's name, layers and settings in the left panel. r: from load_text, select, remove, duplicate.
+const OPEN_TEXT = {};
+function showSelected(r) {
+  state.kind = r.kind; state.drawing = r.drawing; state.sel = r.id;
+  fillForm(r.settings);
+  state.settings = { ...state.settings, ...r.settings };
+  const d = r.drawing;
+  $('fileName').textContent = r.name || OPEN_TEXT.name;
+  $('fileInfo').textContent = r.kind === 'gcode' ? 'G-code, sent as is'
+    : d ? `${num(d.page[0])} × ${num(d.page[1])} mm page` + (r.count > 1 ? ` · ${r.count} drawings, this one selected` : '')
+    : OPEN_TEXT.info;
+  buildLayers();
+}
+// Select, remove or copy a drawing: the server answers with the selected one and the new plan.
+async function itemCall(name, id) {
+  const my = ++seq; clearTimeout(updTimer);
+  const r = await call(name, id);
+  if (!r || r.error) return r;
+  showSelected(r);
+  if (my === seq) { state.result = r.result; render(); }
+  return r;
+}
+const selectItem = id => itemCall('select', id);
+async function removeSelected() {
+  const it = selItem(); if (!it) return;
+  const r = await itemCall('remove', it.id);
+  if (r && !r.error) say(`Removed ${r.removed}.` + (r.count ? '' : ' The board is empty.'));
+}
+async function pasteCopy() {
+  if (state.clip === null) return;
+  const r = await itemCall('duplicate', state.clip);
+  if (r && !r.error) { state.clip = r.id; say(`Pasted a copy of ${r.name}. Drag it into place.`); }
+}
+
+/* ---------- a chime when the plot waits: the next drawing, or a pen change ---------- */
+let audio = null;
+function unlockAudio() { // browsers play sound only once the page has been clicked
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+  } catch (e) { audio = null; }
+}
+function chime() {
+  unlockAudio();
+  if (!audio) return;
+  const t = audio.currentTime;
+  [[880, 0], [1174.66, .14], [1760, .28]].forEach(([f, d]) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, t + d);
+    g.gain.linearRampToValueAtTime(.22, t + d + .012);
+    g.gain.exponentialRampToValueAtTime(.0005, t + d + 1.4);
+    o.connect(g).connect(audio.destination);
+    o.start(t + d); o.stop(t + d + 1.5);
+  });
 }
 function buildLayers() {
   const box = $('layers'); box.textContent = '';
@@ -223,7 +278,19 @@ function paperRect() {
   return { name, x: cx - w / 2, y: cy - h / 2, w, h };
 }
 
-// Dragging on the preview: the drawing (inside its page) or the paper. Offsets in mm.
+// The drawings on the board (r.items: id, name, page, strokes, travels). A G-code file is one, with no id or page.
+const itemsOf = r => (r && r.items) || [];
+function selItem() { return itemsOf(state.result).find(it => it.id !== null && it.id === state.sel) || null; }
+function itemAt(p) { // the drawing under the pointer: the selected one first, then the last drawn on top
+  if (state.kind === 'gcode') return null;
+  const s = selItem();
+  if (s && s.page && inside(p, ...s.page)) return s;
+  const items = itemsOf(state.result);
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].page && inside(p, ...items[i].page)) return items[i];
+  return null;
+}
+
+// Dragging on the preview: a drawing (inside its page) or the paper. Offsets in mm.
 let drag = null, view = null;
 const toBed = e => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left - view.ox) / view.k, (view.oy - (e.clientY - b.top)) / view.k]; };
 const inside = (p, x, y, w, h) => p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
@@ -231,9 +298,9 @@ const inside = (p, x, y, w, h) => p[0] >= x && p[0] <= x + w && p[1] >= y && p[1
 // top. Dragging it resizes the drawing, the opposite corner staying put.
 const HANDLE_PX = 8;
 function cornerAt(p) {
-  const r = state.result;
-  if (!r || !r.page || state.kind === 'gcode') return null;
-  const [x, y, w, h] = r.page, tol = HANDLE_PX / view.k;
+  const it = selItem();
+  if (!it || !it.page || state.kind === 'gcode') return null;
+  const [x, y, w, h] = it.page, tol = HANDLE_PX / view.k;
   for (const fx of [0, 1]) for (const fy of [0, 1]) {
     if (Math.abs(p[0] - (x + fx * w)) <= tol && Math.abs(p[1] - (y + fy * h)) <= tol) return [fx, fy];
   }
@@ -241,9 +308,8 @@ function cornerAt(p) {
 }
 const cornerCursor = c => c[0] === c[1] ? 'nesw-resize' : 'nwse-resize'; // y up: bottom-left and top-right share one
 function grabbable(p) {
-  const r = state.result;
   if (cornerAt(p)) return 'corner';
-  if (r && r.page && state.kind !== 'gcode' && inside(p, ...r.page)) return 'drawing';
+  if (itemAt(p)) return 'drawing';
   const pr = paperRect();
   if (pr && inside(p, pr.x, pr.y, pr.w, pr.h)) return 'paper';
   return null;
@@ -262,11 +328,14 @@ function snapAxis(start, size, targets, tol) {
 }
 const SNAP_PX = 8, DRAG_PX = 3; // reach of a snap, and how far the pointer moves before a press is a drag
 function snapTargets() {
-  const bed = bedSize(), r = state.result;
-  const other = drag.what === 'paper' ? (r && r.page ? { x: r.page[0], y: r.page[1], w: r.page[2], h: r.page[3] } : null)
+  const bed = bedSize(), sel = selItem();
+  const other = drag.what === 'paper' ? (sel && sel.page ? { x: sel.page[0], y: sel.page[1], w: sel.page[2], h: sel.page[3] } : null)
     : paperRect();
   const tx = [[0, bed[0]]], ty = [[0, bed[1]]];
   const band = topBand(); if (band && drag.what !== 'paper') ty.push([0, bed[1] - band]); // the band's lower edge
+  if (drag.what !== 'paper') { // the other drawings, to line up with
+    itemsOf(state.result).forEach(it => { if (it.page && it.id !== drag.id) { tx.unshift([it.page[0], it.page[2]]); ty.unshift([it.page[1], it.page[3]]); } });
+  }
   if (other) { tx.unshift([other.x, other.w]); ty.unshift([other.y, other.h]); }
   return [tx, ty];
 }
@@ -305,9 +374,10 @@ function dragTo(p, free) {
   drag.rect = [x + drag.dx, y + drag.dy, w, h];
   drag.guides = [sx ? sx.at : null, sy ? sy.at : null];
 }
-// Where the drawing is while it is moved or resized: board x -> x * sx + tx, y -> y * sy + ty
-function drawingMap() {
-  if (!drag || !drag.rect || (drag.what !== 'drawing' && drag.what !== 'corner')) return { sx: 1, tx: 0, sy: 1, ty: 0 };
+// Where a drawing is while it is moved or resized: board x -> x * sx + tx, y -> y * sy + ty
+const SAME = { sx: 1, tx: 0, sy: 1, ty: 0 };
+function drawingMap(it) {
+  if (!drag || !drag.rect || (drag.what !== 'drawing' && drag.what !== 'corner') || !it || it.id !== drag.id) return SAME;
   const [x, y, w, h] = drag.base, [nx, ny, nw, nh] = drag.rect;
   const sx = nw / w, sy = nh / h;
   return { sx, tx: nx - x * sx, sy, ty: ny - y * sy };
@@ -331,9 +401,6 @@ function drawPreview() {
   }
   const { k, ox, oy } = view;
   const X = x => ox + x * k, Y = y => oy - y * k;
-  // the drawing, moved or resized while it is dragged
-  const dm = drawingMap();
-  const XD = x => X(x * dm.sx + dm.tx), YD = y => Y(y * dm.sy + dm.ty);
 
   // centre lines of a sheet or page, dash-dot as on a technical drawing
   const centreLines = (x, y, w, h, color, alpha) => {
@@ -385,37 +452,46 @@ function drawPreview() {
     if ($('paperLines').checked) centreLines(paper.x, paper.y, paper.w, paper.h, ink, .45);
   }
 
-  if (!r || (!r.strokes.length && !r.page)) {
+  const items = itemsOf(r);
+  if (!items.length || items.every(it => !it.strokes.length && !it.page)) {
     ctx.fillStyle = muted; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '400 14px ' + css('--sans');
     ctx.fillText(state.kind ? 'Nothing to draw' : 'Drop an SVG here', X(bed[0] / 2), Y(bed[1] / 2));
+    placeSelBox(null);
     drawPen();
     drawGuides();
     return;
   }
-  // the page where it is now: [x, y, w, h]
-  const pg = r.page && [r.page[0] * dm.sx + dm.tx, r.page[1] * dm.sy + dm.ty, r.page[2] * dm.sx, r.page[3] * dm.sy];
-  if (pg && $('showPage').checked) { // the page, dashed
-    ctx.strokeStyle = muted; ctx.globalAlpha = .7; ctx.setLineDash([4, 4]);
-    ctx.strokeRect(X(pg[0]), Y(pg[1] + pg[3]), pg[2] * k, pg[3] * k);
-    ctx.setLineDash([]); ctx.globalAlpha = 1;
-  }
-  if (pg && $('pageLines').checked) centreLines(...pg, muted, .9);
-  if (pg && state.kind !== 'gcode') { // corner handles, to resize
-    ctx.fillStyle = muted; ctx.globalAlpha = .9;
-    [0, 1].forEach(fx => [0, 1].forEach(fy => ctx.fillRect(X(pg[0] + fx * pg[2]) - 3, Y(pg[1] + fy * pg[3]) - 3, 6, 6)));
-    ctx.globalAlpha = 1;
-  }
-  if ($('showTravel').checked && r.travels.length) {
-    ctx.strokeStyle = muted; ctx.globalAlpha = .6; ctx.setLineDash([2, 3]); ctx.beginPath();
-    r.travels.forEach(t => { ctx.moveTo(XD(t[0]), YD(t[1])); ctx.lineTo(XD(t[2]), YD(t[3])); });
-    ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-  }
   const on = state.drawing ? state.drawing.layers.filter(L => L.on) : [];
-  ctx.strokeStyle = on.length === 1 && on[0].color && on[0].color.toLowerCase() !== '#000000' && on[0].color.toLowerCase() !== '#000' ? on[0].color : ink;
-  ctx.lineWidth = 1; ctx.lineJoin = ctx.lineCap = 'round';
-  ctx.beginPath();
-  r.strokes.forEach(s => { ctx.moveTo(XD(s[0]), YD(s[1])); for (let i = 2; i < s.length; i += 2) ctx.lineTo(XD(s[i]), YD(s[i + 1])); });
-  ctx.stroke();
+  const selColor = on.length === 1 && on[0].color && on[0].color.toLowerCase() !== '#000000' && on[0].color.toLowerCase() !== '#000' ? on[0].color : ink;
+  let selPg = null;
+  items.forEach(it => {
+    const dm = drawingMap(it), sel = it.id !== null && it.id === state.sel;
+    const XD = x => X(x * dm.sx + dm.tx), YD = y => Y(y * dm.sy + dm.ty);
+    // the page where it is now: [x, y, w, h]
+    const pg = it.page && [it.page[0] * dm.sx + dm.tx, it.page[1] * dm.sy + dm.ty, it.page[2] * dm.sx, it.page[3] * dm.sy];
+    if (sel) selPg = pg;
+    if (pg && $('showPage').checked) { // the page, dashed
+      ctx.strokeStyle = muted; ctx.globalAlpha = .7; ctx.setLineDash([4, 4]);
+      ctx.strokeRect(X(pg[0]), Y(pg[1] + pg[3]), pg[2] * k, pg[3] * k);
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    if (pg && $('pageLines').checked) centreLines(...pg, muted, .9);
+    if (pg && sel) { // corner handles, to resize
+      ctx.fillStyle = css('--accent');
+      [0, 1].forEach(fx => [0, 1].forEach(fy => ctx.fillRect(X(pg[0] + fx * pg[2]) - 3, Y(pg[1] + fy * pg[3]) - 3, 6, 6)));
+    }
+    if ($('showTravel').checked && it.travels.length) {
+      ctx.strokeStyle = muted; ctx.globalAlpha = .6; ctx.setLineDash([2, 3]); ctx.beginPath();
+      it.travels.forEach(t => { ctx.moveTo(XD(t[0]), YD(t[1])); ctx.lineTo(XD(t[2]), YD(t[3])); });
+      ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = sel || items.length === 1 ? selColor : ink;
+    ctx.lineWidth = 1; ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.beginPath();
+    it.strokes.forEach(s => { ctx.moveTo(XD(s[0]), YD(s[1])); for (let i = 2; i < s.length; i += 2) ctx.lineTo(XD(s[i]), YD(s[i + 1])); });
+    ctx.stroke();
+  });
+  placeSelBox(selPg && items.length > 1 ? [X(selPg[0]), Y(selPg[1] + selPg[3]), selPg[2] * k, selPg[3] * k] : null);
   drawPen();
   drawGuides();
 
@@ -438,6 +514,15 @@ function drawPreview() {
   }
 }
 new ResizeObserver(() => requestAnimationFrame(drawPreview)).observe($('bench'));
+// The selected drawing's frame, over the canvas: a glow and a gleam running round it (app.css .selBox). Shown when
+// there are several drawings to choose from. rect: [left, top, width, height] in CSS pixels, or null.
+function placeSelBox(rect) {
+  const b = $('selBox');
+  b.hidden = !rect;
+  if (!rect) return;
+  const pad = 3;
+  Object.assign(b.style, { left: rect[0] - pad + 'px', top: rect[1] - pad + 'px', width: rect[2] + 2 * pad + 'px', height: rect[3] + 2 * pad + 'px' });
+}
 
 // drag to move: the drawing sets the page corner (and turns off centring), the paper its own position. It snaps,
 // or moves in 0.5 mm steps; Shift moves freely.
@@ -446,9 +531,10 @@ cv.addEventListener('pointerdown', e => {
   if (e.button !== 0 || !view) return;
   const p = toBed(e), what = grabbable(p);
   if (!what) return;
-  const pr = paperRect();
-  drag = { what, start: p, dx: 0, dy: 0, moved: false, guides: null, rect: null,
-    base: what === 'paper' ? [pr.x, pr.y, pr.w, pr.h] : [...state.result.page] };
+  const pr = paperRect(), it = what === 'corner' ? selItem() : what === 'drawing' ? itemAt(p) : null;
+  drag = { what, start: p, dx: 0, dy: 0, moved: false, guides: null, rect: null, id: it ? it.id : null, ready: null,
+    base: what === 'paper' ? [pr.x, pr.y, pr.w, pr.h] : [...it.page] };
+  if (it && it.id !== state.sel) drag.ready = selectItem(it.id); // a click selects; a drag moves it as well
   if (what === 'corner') {
     const [x, y, w, h] = drag.base;
     drag.corner = cornerAt(p);
@@ -468,10 +554,12 @@ function hoverCursor(p) {
   const c = cornerAt(p);
   return c ? cornerCursor(c) : grabbable(p) ? 'grab' : '';
 }
-function endDrag(e, cancel) {
+async function endDrag(e, cancel) {
   if (!drag) return;
   const d = drag; drag = null;
   cv.style.cursor = view ? hoverCursor(toBed(e)) : '';
+  if (d.ready) await d.ready; // the form must be the dragged drawing's before it changes
+  if (d.id !== null && d.id !== state.sel) { render(); return; } // it could not be selected
   if (d.what === 'corner') { if (!cancel && d.rect) endResize(d); else render(); return; }
   if (cancel || (!d.dx && !d.dy)) { render(); return; }
   if (d.what === 'paper') {
@@ -482,15 +570,23 @@ function endDrag(e, cancel) {
     return;
   }
   // the drawing: show it where it was dropped until the new plan arrives
-  const r = state.result, [x, y] = [r.page[0] + d.dx, r.page[1] + d.dy];
-  r.page = [x, y, r.page[2], r.page[3]];
-  r.strokes = r.strokes.map(s => s.map((v, i) => v + (i % 2 ? d.dy : d.dx)));
-  r.travels = r.travels.map(t => [t[0] + d.dx, t[1] + d.dy, t[2] + d.dx, t[3] + d.dy]);
+  const [x, y] = [d.base[0] + d.dx, d.base[1] + d.dy];
+  moveItem(d.id, { sx: 1, tx: d.dx, sy: 1, ty: d.dy });
   $('center').checked = false; syncCenter();
   $('ox').value = num(x); $('oy').value = num(y);
   render();
   say(`Page corner at X ${num(x)}, Y ${num(y)} mm.`);
   scheduleUpdate(0);
+}
+// Show a drawing moved or resized, by a map as drawingMap's, until the new plan arrives
+function moveItem(id, m) {
+  const it = itemsOf(state.result).find(x => x.id === id), r = state.result;
+  if (!it) return;
+  const [x, y, w, h] = it.page;
+  it.page = [x * m.sx + m.tx, y * m.sy + m.ty, w * m.sx, h * m.sy];
+  it.strokes = it.strokes.map(s => s.map((v, i) => i % 2 ? v * m.sy + m.ty : v * m.sx + m.tx));
+  it.travels = it.travels.map(t => [t[0] * m.sx + m.tx, t[1] * m.sy + m.ty, t[2] * m.sx + m.tx, t[3] * m.sy + m.ty]);
+  if (id === state.sel) r.page = it.page;
 }
 // A resize sets the scale from the new width, the stretch from the new height, and the page corner.
 function endResize(d) {
@@ -499,10 +595,7 @@ function endResize(d) {
   if (Math.abs(fx - 1) < 1e-9 && Math.abs(fy - 1) < 1e-9) { render(); return; }
   const scale = Math.max(1, +(+$('scaleNum').value * fx).toFixed(2));
   const stretch = Math.max(1, +((+$('stretch').value || 100) * fy / fx).toFixed(2));
-  const r = state.result, m = { sx: fx, tx: nx - x * fx, sy: fy, ty: ny - y * fy };
-  r.page = [nx, ny, nw, nh]; // show it where it was dropped until the new plan arrives
-  r.strokes = r.strokes.map(s => s.map((v, i) => i % 2 ? v * m.sy + m.ty : v * m.sx + m.tx));
-  r.travels = r.travels.map(t => [t[0] * m.sx + m.tx, t[1] * m.sy + m.ty, t[2] * m.sx + m.tx, t[3] * m.sy + m.ty]);
+  moveItem(d.id, { sx: fx, tx: nx - x * fx, sy: fy, ty: ny - y * fy }); // until the new plan arrives
   $('scaleNum').value = num(scale); $('scale').value = scale; $('stretch').value = num(stretch);
   $('center').checked = false; syncCenter();
   $('ox').value = num(nx); $('oy').value = num(ny);
@@ -530,7 +623,7 @@ function renderStats() {
       [st.draw_m.toFixed(2) + ' m', 'drawing'],
       [st.lifts.toLocaleString('en-US'), st.lifts === 1 ? 'pen lift' : 'pen lifts'],
       [fmtTime(st.seconds), 'estimated time']);
-    if (st.pen_changes) items.push([String(st.pen_changes), st.pen_changes === 1 ? 'pen change' : 'pen changes']);
+    if (st.pen_changes) items.push([String(st.pen_changes), st.pen_changes === 1 ? 'pause' : 'pauses']);
     if (st.range) items.push([`${st.range[0].toFixed(0)}…${st.range[2].toFixed(0)} · ${st.range[1].toFixed(0)}…${st.range[3].toFixed(0)}`, 'pen X · Y range']);
   }
   const paper = paperRect();
@@ -545,6 +638,7 @@ function onPy(ev) {
   if (ev.type === 'log') { log(ev.msg); if (!/^(< |Opening)/.test(ev.msg)) say(ev.msg); }
   else if (ev.type === 'status') {
     const had = state.status.job;
+    if (ev.job && ev.job.waiting && !(had && had.waiting)) chime(); // done with one drawing, or a pen change
     state.status = ev; renderPrinter();
     if ((ev.job && ev.job.pos) || (had && had.pos)) drawPreview();
   } else if (ev.type === 'prompt') showPrompt(ev.prompt);
@@ -580,7 +674,7 @@ function renderPrinter() {
 function renderButtons() {
   const s = state.status, r = state.result, j = s.job;
   const busy = !!(j && ACTIVE.includes(j.state));
-  const hasPlot = state.kind === 'gcode' || !!(r && r.strokes && r.strokes.length);
+  const hasPlot = state.kind === 'gcode' || itemsOf(r).some(it => it.strokes.length);
   const oob = !!(r && r.oob);
   $('send').disabled = busy || !hasPlot || oob;
   $('save').disabled = !hasPlot;
@@ -637,8 +731,17 @@ function wire() {
     bench.classList.remove('over'); $('open').classList.remove('over');
   }));
   document.addEventListener('drop', e => { const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) loadFile(f); });
+  document.addEventListener('pointerdown', unlockAudio, { once: true });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('fileInput').click(); }
+    // the selected drawing: Delete removes it, Ctrl+C and Ctrl+V paste a copy. Not while typing, nor over a dialog.
+    const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (typing || document.querySelector('dialog[open]') || state.kind !== 'svg' || drag) return;
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !mod && selItem()) { e.preventDefault(); removeSelected(); }
+    else if (mod && key === 'c' && selItem() && !String(getSelection())) {
+      e.preventDefault(); state.clip = state.sel; say(`Copied ${selItem().name}. Ctrl+V pastes a copy.`);
+    } else if (mod && key === 'v' && state.clip !== null) { e.preventDefault(); pasteCopy(); }
   });
 
   // settings
@@ -711,10 +814,11 @@ function wire() {
 
   // send and save
   $('send').addEventListener('click', async () => {
+    unlockAudio();
     const chk = await call('check_send');
     if (!chk || chk.error) return;
     const est = chk.seconds ? `Estimated time: ${fmtTime(chk.seconds)}.\n\n` : '';
-    const pens = chk.pen_changes ? `The plot pauses ${chk.pen_changes} time${chk.pen_changes > 1 ? 's' : ''} for a pen change: press Continue, or the plotter's button, after each.\n\n` : '';
+    const pens = chk.pen_changes ? `The plot pauses ${chk.pen_changes} time${chk.pen_changes > 1 ? 's' : ''}, with a chime, for a pen change or the next drawing: press Continue, or the plotter's button, after each.\n\n` : '';
     if (!await ask('Start plotting?', est + pens + 'Check that the pen and paper are in place. Keep this window open and the computer awake: the drawing is sent line by line while it plots.', 'Plot')) return;
     const r = await call('send');
     if (r && r.ok) $('logBox').open = true;
@@ -740,6 +844,7 @@ function wire() {
   await connectBridge();
   const init = await api.init();
   state.settings = init.settings; state.defaults = init.defaults; state.conn = init.conn;
+  OPEN_TEXT.name = $('fileName').textContent; OPEN_TEXT.info = $('fileInfo').textContent;
   fillForm(init.settings);
   $('baud').value = init.conn.baud || '250000';
   fillPorts(init.ports, init.conn.port || null);
@@ -758,4 +863,5 @@ function wire() {
   renderPrinter();
   render();
   if (init.opened) { if (init.opened.error) say(init.opened.error); else await applyLoaded(init.opened); }
+  else if (init.shown) { showSelected(init.shown); await update(); }
 })();

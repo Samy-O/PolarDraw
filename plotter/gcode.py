@@ -255,9 +255,10 @@ def _lines(text):
 
 
 # ---------- the plan ----------
-def build_plan(layers, page_w, page_h, s):
+def build_plan(layers, page_w, page_h, s, header=True, footer=True):
     """layers: [(name, strokes in page coordinates)], in order. Returns a Plan with its G-code.
-    Without pen changes, all layers are drawn as one, ordered together."""
+    Without pen changes, all layers are drawn as one, ordered together. header, footer: whether its G-code has
+    them (one drawing of several has the header only if it is the first, the footer only if the last)."""
     groups = []
     page = None
     if s.pen_change and len(layers) > 1:
@@ -333,7 +334,8 @@ def build_plan(layers, page_w, page_h, s):
             body.append((up, t))
 
     seconds = t
-    head, foot = _lines(fill_template(s.header, tv)), _lines(fill_template(s.footer, tv))
+    head = _lines(fill_template(s.header, tv)) if header else []
+    foot = _lines(fill_template(s.footer, tv)) if footer else []
     lines = head + ["; ---- drawing ----"] + [b[0] for b in body] + foot
     times = [0.0] * len(head) + [0.0] + [b[1] for b in body] + [seconds] * len(foot)
     gcode = "\n".join(lines) + "\n"
@@ -350,6 +352,35 @@ def build_plan(layers, page_w, page_h, s):
         plan.notes.append(message)
     if not strokes_out:
         plan.notes.append("Nothing to draw: no visible stroked shapes in the selected layers.")
+    return plan
+
+
+def join_plans(plans, names, selected=0):
+    """Several drawings plotted one after the other, as one plan. Between two, the plot pauses (M0) for the
+    next one, as for a pen change: the plotter's button, or Continue in the app, goes on. Each plan was built
+    with build_plan, the first with the header only, the last with the footer only. The page is the selected
+    drawing's."""
+    if len(plans) == 1:
+        return plans[0]
+    lines, times = [], []
+    t = 0.0
+    for i, p in enumerate(plans):
+        if i:
+            msg = re.sub(r"[;*\r\n]", " ", f"Done {names[i - 1]}. Next {names[i]}, then continue").strip()
+            lines.append(PEN_CHANGE.format(message=msg))
+            times.append(t)
+        lines += p.gcode.rstrip("\n").split("\n")
+        times += [t + x for x in p.times]
+        t += p.seconds
+    drawn = [p for p in plans if p.strokes]
+    plan = Plan([st for p in plans for st in p.strokes], [tr for p in plans for tr in p.travels],
+                plans[selected].page, "\n".join(lines) + "\n", times, sum(p.draw_len for p in plans),
+                sum(p.travel_len for p in plans), sum(p.lifts for p in plans), t,
+                any(p.out_of_bounds for p in plans),
+                (min(p.pen_min[0] for p in drawn), min(p.pen_min[1] for p in drawn)) if drawn else (0.0, 0.0),
+                (max(p.pen_max[0] for p in drawn), max(p.pen_max[1] for p in drawn)) if drawn else (0.0, 0.0))
+    plan.bounds_message = " ".join(f"{n}: {p.bounds_message}" for n, p in zip(names, plans) if p.bounds_message)
+    plan.top_message = " ".join(f"{n}: {p.top_message}" for n, p in zip(names, plans) if p.top_message)
     return plan
 
 
