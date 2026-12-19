@@ -24,7 +24,7 @@ def say(msg):
     if sys.stdout:  # a frozen windowed app, or pythonw, has no console to print to
         print(msg, flush=True)
 METHODS = ["init", "ports", "set_conn", "set_ui", "load_text", "save_gcode", "gcode_text", "update", "fit", "connect",
-           "disconnect", "gcode_line", "jog", "job", "answer_prompt", "check_send", "send"]
+           "disconnect", "gcode_line", "jog", "shadow", "job", "answer_prompt", "check_send", "send"]
 
 
 class Api:
@@ -50,6 +50,7 @@ class Api:
     def disconnect(self): return self._s.disconnect()
     def gcode_line(self, line): return self._s.gcode_line(line)
     def jog(self, what, step=None): return self._s.jog(what, step)
+    def shadow(self): return self._s.shadow()
     def job(self, cmd): return self._s.job(cmd)
     def answer_prompt(self, choice): return self._s.answer_prompt(choice)
     def check_send(self): return self._s.check_send()

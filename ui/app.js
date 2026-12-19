@@ -586,6 +586,8 @@ function renderButtons() {
   $('save').disabled = !hasPlot;
   $('send').title = !hasPlot ? 'Open a drawing first' : oob ? 'The drawing leaves the board' : s.conn !== 'connected' ? 'Connect to the plotter first (Plotter, on the right)' : '';
   const manualOk = s.conn === 'connected' && !(busy && j.state !== 'paused');
+  $('shadow').disabled = !hasPlot || oob || !manualOk;
+  $('shadow').title = !hasPlot ? 'Open a drawing first' : oob ? 'The drawing leaves the board' : s.conn !== 'connected' ? 'Connect to the plotter first (Plotter, on the right)' : busy ? 'A plot is running' : 'Moves the raised pen around the outline of the drawing (its convex hull), to show where to put the paper';
   document.querySelectorAll('[data-jog]').forEach(b => { b.disabled = !manualOk; });
   $('manualSend').disabled = !manualOk;
   $('estop').disabled = $('quickStop').disabled = s.conn !== 'connected';
@@ -716,6 +718,10 @@ function wire() {
     if (!await ask('Start plotting?', est + pens + 'Check that the pen and paper are in place. Keep this window open and the computer awake: the drawing is sent line by line while it plots.', 'Plot')) return;
     const r = await call('send');
     if (r && r.ok) $('logBox').open = true;
+  });
+  $('shadow').addEventListener('click', async () => {
+    const r = await call('shadow');
+    if (r && r.ok) say('Tracing the drawing\'s outline, pen up.');
   });
   $('save').addEventListener('click', async () => {
     if (HTTP) { // a browser: download it
